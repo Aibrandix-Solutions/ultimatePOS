@@ -316,9 +316,9 @@
                       <div class="form-group">
                       {!! Form::label('tax_id', __( 'purchase.purchase_tax' ) . ':') !!}
                       <select name="tax_id" id="tax_id" class="form-control select2" placeholder="'Please Select'">
-                        <option value="" data-tax_amount="0" selected>@lang('lang_v1.none')</option>
+                        <option value="" data-tax_amount="0" data-tax_type="percentage" selected>@lang('lang_v1.none')</option>
                         @foreach($taxes as $tax)
-                          <option value="{{ $tax->id }}" @if($purchase->tax_id == $tax->id) {{'selected'}} @endif data-tax_amount="{{ $tax->amount }}"
+                          <option value="{{ $tax->id }}" @if($purchase->tax_id == $tax->id) {{'selected'}} @endif data-tax_amount="{{ $tax->amount }}" data-tax_type="{{ $tax->calculation_type ?? 'percentage' }}"
                           >
                             {{ $tax->name }}
                           </option>
@@ -533,12 +533,16 @@
   @include('contact.create', ['quick_add' => true])
 </div>
 @include('purchase.partials.import_purchase_products_modal')
+@if(session('business.enable_batch_pricing'))
+  @include('purchase.partials.batch_choice_modal')
+@endif
 @endsection
 
 @section('javascript')
   <script src="{{ asset('js/purchase.js?v=' . $asset_v) }}"></script>
   <script src="{{ asset('js/product.js?v=' . $asset_v) }}"></script>
   <script type="text/javascript">
+    window.__enable_batch_pricing = {{ session('business.enable_batch_pricing') ? 'true' : 'false' }};
     $(document).ready( function(){
       update_table_total();
       update_grand_total();

@@ -8,7 +8,9 @@ use App\Events\TransactionPaymentDeleted;
 use App\Transaction;
 use App\TransactionSellLine;
 use App\User;
+use App\InstallmentPlan;
 use App\Utils\BusinessUtil;
+use App\Utils\InstallmentUtil;
 use App\Utils\ContactUtil;
 use App\Utils\ModuleUtil;
 use App\Utils\ProductUtil;
@@ -373,8 +375,12 @@ class SellReturnController extends Controller
             $sell->sell_lines[$key]->formatted_qty = $this->transactionUtil->num_f($value->quantity, false, null, true);
         }
 
+        $installment_plan = InstallmentPlan::where('transaction_id', $sell->id)
+            ->where('status', 'active')
+            ->first();
+
         return view('sell_return.add')
-            ->with(compact('sell'));
+            ->with(compact('sell', 'installment_plan'));
     }
 
     /**
@@ -388,6 +394,10 @@ class SellReturnController extends Controller
         if (!auth()->user()->can('access_sell_return') && !auth()->user()->can('access_own_sell_return')) {
             abort(403, 'Unauthorized action.');
         }
+
+        $output = ['success' => 0,
+            'msg' => __('messages.something_went_wrong'),
+        ];
 
         try {
             $input = $request->except('_token');
@@ -406,22 +416,53 @@ class SellReturnController extends Controller
 
                 $sell_return = $this->transactionUtil->addSellReturn($input, $business_id, $user_id);
 
-                $receipt = $this->receiptContent($business_id, $sell_return->location_id, $sell_return->id);
-
                 // for zatca invoice response
                 $this->moduleUtil->getModuleData('after_sales_return', ['transaction' => $sell_return]);
 
                 DB::commit();
 
+                $receipt = ['is_enabled' => false,
+                    'print_type' => 'browser',
+                    'html_content' => null,
+                    'printer_config' => [],
+                    'data' => [],
+                ];
+
+                // Do not block return save if receipt rendering fails.
+                try {
+                    $receipt = $this->receiptContent($business_id, $sell_return->location_id, $sell_return->id);
+                } catch (\Throwable $receipt_exception) {
+                    \Log::emergency('File:' . $receipt_exception->getFile() . 'Line:' . $receipt_exception->getLine() . 'Message:' . $receipt_exception->getMessage());
+                }
+
                 $output = ['success' => 1,
                     'msg' => __('lang_v1.success'),
                     'receipt' => $receipt,
                 ];
-            }
-        } catch (\Exception $e) {
-            DB::rollBack();
 
-            if (get_class($e) == \App\Exceptions\PurchaseSellMismatch::class) {
+                $parent_sell = Transaction::find($sell_return->return_parent_id);
+                $installment_plan = ! empty($parent_sell)
+                    ? InstallmentPlan::where('transaction_id', $parent_sell->id)->where('status', 'active')->first()
+                    : null;
+
+                if (! empty($installment_plan)) {
+                    $installment_util = app(InstallmentUtil::class);
+                    $output['installment_plan_url'] = action(
+                        [\App\Http\Controllers\InstallmentPlanController::class, 'show'],
+                        [$installment_plan->id]
+                    ) . '?adjust=1';
+                    $output['installment_plan_warning'] = __('lang_v1.installment_plan_return_warning', [
+                        'amount' => $this->transactionUtil->num_f($sell_return->final_total),
+                        'invoice' => $parent_sell->invoice_no ?? '',
+                    ]);
+                }
+            }
+        } catch (\Throwable $e) {
+            if (DB::transactionLevel() > 0) {
+                DB::rollBack();
+            }
+
+            if ($e instanceof \App\Exceptions\PurchaseSellMismatch) {
                 $msg = $e->getMessage();
             } else {
                 \Log::emergency('File:' . $e->getFile() . 'Line:' . $e->getLine() . 'Message:' . $e->getMessage());

@@ -104,6 +104,51 @@
 
                 $pp_without_discount = !empty($imported_data['unit_cost_before_discount']) ? $imported_data['unit_cost_before_discount'] : $pp_without_discount;
                 $discount_percent = !empty($imported_data['discount_percent']) ? $imported_data['discount_percent'] : $discount_percent;
+
+                $is_new_batch = !empty($enable_batch_pricing) && empty($skip_batch_for_row) && empty($refill_product_batch_id);
+
+                $profit_percent = $variation->profit_percent;
+                $sell_price_inc_tax = $variation->sell_price_inc_tax;
+                $sell_price_exc_tax = $variation->default_sell_price;
+                $purchase_price_inc_tax = !empty($purchase_order_line) ? $purchase_order_line->purchase_price_inc_tax/$purchase_order->exchange_rate : $variation->dpp_inc_tax;
+
+                if ($is_new_batch && !empty($last_purchase_line)) {
+                    $pp_without_discount = $last_purchase_line->pp_without_discount;
+                    $discount_percent = $last_purchase_line->discount_percent;
+                    $purchase_price = $last_purchase_line->purchase_price;
+                    $tax_id = $last_purchase_line->tax_id;
+                    $purchase_price_inc_tax = $last_purchase_line->purchase_price_inc_tax;
+
+                    if ($last_purchase_line->batch_profit_margin !== null) {
+                        $profit_percent = $last_purchase_line->batch_profit_margin;
+                    }
+                    if ($last_purchase_line->batch_selling_price_inc_tax !== null) {
+                        $sell_price_inc_tax = $last_purchase_line->batch_selling_price_inc_tax;
+                    }
+                    if ($last_purchase_line->batch_selling_price !== null) {
+                        $sell_price_exc_tax = $last_purchase_line->batch_selling_price;
+                    }
+                } elseif (!empty($refill_product_batch_id) && !empty($batch_details)) {
+                    // Pull purchase cost directly from the batch record
+                    if ($batch_details->purchase_price_exc_tax !== null) {
+                        $pp_without_discount = $batch_details->purchase_price_exc_tax;
+                        $purchase_price = $batch_details->purchase_price_exc_tax;
+                    }
+                    if ($batch_details->purchase_price_inc_tax !== null) {
+                        $purchase_price_inc_tax = $batch_details->purchase_price_inc_tax;
+                    }
+                    // Pull selling price / margin from the batch record
+                    if ($batch_details->profit_margin !== null) {
+                        $profit_percent = $batch_details->profit_margin;
+                    }
+                    if ($batch_details->sell_price_inc_tax !== null) {
+                        $sell_price_inc_tax = $batch_details->sell_price_inc_tax;
+                    }
+                    if ($batch_details->sell_price_exc_tax !== null) {
+                        $sell_price_exc_tax = $batch_details->sell_price_exc_tax;
+                    }
+                }
+                $sell_price_to_show = (!empty($product->tax_type) && $product->tax_type == 'inclusive') ? $sell_price_inc_tax : $sell_price_exc_tax;
             @endphp
             <td>
                 {!! Form::text('purchases[' . $row_count . '][pp_without_discount]',
@@ -136,9 +181,9 @@
             <td class="{{$hide_tax}}">
                 <div class="input-group">
                     <select name="purchases[{{ $row_count }}][purchase_line_tax_id]" class="form-control select2 input-sm purchase_line_tax_id" placeholder="'Please Select'">
-                        <option value="" data-tax_amount="0" @if( $hide_tax == 'hide' ) selected @endif >@lang('lang_v1.none')</option>
+                        <option value="" data-tax_amount="0" data-tax_type="percentage" @if( $hide_tax == 'hide' ) selected @endif >@lang('lang_v1.none')</option>
                         @foreach($taxes as $tax)
-                            <option value="{{ $tax->id }}" data-tax_amount="{{ $tax->amount }}" @if( $tax_id == $tax->id && $hide_tax != 'hide') selected @endif >{{ $tax->name }}</option>
+                            <option value="{{ $tax->id }}" data-tax_amount="{{ $tax->amount }}" data-tax_type="{{ $tax->calculation_type ?? 'percentage' }}" @if( $tax_id == $tax->id && $hide_tax != 'hide') selected @endif >{{ $tax->name }}</option>
                         @endforeach
                     </select>
                     {!! Form::hidden('purchases[' . $row_count . '][item_tax]', 0, ['class' => 'purchase_product_unit_tax']) !!}
@@ -147,12 +192,10 @@
             </td>
             <td class="{{$hide_tax}}">
                 @php
-                    $dpp_inc_tax = number_format($variation->dpp_inc_tax, $currency_precision, $currency_details->decimal_separator, $currency_details->thousand_separator);
+                    $dpp_inc_tax = number_format($purchase_price_inc_tax, $currency_precision, $currency_details->decimal_separator, $currency_details->thousand_separator);
                     if($hide_tax == 'hide'){
-                        $dpp_inc_tax = number_format($variation->default_purchase_price, $currency_precision, $currency_details->decimal_separator, $currency_details->thousand_separator);
+                        $dpp_inc_tax = number_format($pp_without_discount, $currency_precision, $currency_details->decimal_separator, $currency_details->thousand_separator);
                     }
-
-                    $dpp_inc_tax = !empty($purchase_order_line) ? number_format($purchase_order_line->purchase_price_inc_tax/$purchase_order->exchange_rate, $currency_precision, $currency_details->decimal_separator, $currency_details->thousand_separator) : $dpp_inc_tax;
                 @endphp
                 {!! Form::text('purchases[' . $row_count . '][purchase_price_inc_tax]', $dpp_inc_tax, ['class' => 'form-control input-sm purchase_unit_cost_after_tax input_number', 'required']) !!}
             </td>
@@ -161,24 +204,26 @@
                 <input type="hidden" class="row_subtotal_after_tax_hidden" value=0>
             </td>
             <td class="@if(!session('business.enable_editing_product_from_purchase') || !empty($is_purchase_order)) hide @endif">
-                {!! Form::text('purchases[' . $row_count . '][profit_percent]', number_format($variation->profit_percent, $currency_precision, $currency_details->decimal_separator, $currency_details->thousand_separator), ['class' => 'form-control input-sm input_number profit_percent', 'required']) !!}
+                {!! Form::text('purchases[' . $row_count . '][profit_percent]', number_format($profit_percent, $currency_precision, $currency_details->decimal_separator, $currency_details->thousand_separator), ['class' => 'form-control input-sm input_number profit_percent', 'required']) !!}
             </td>
             @if(empty($is_purchase_order))
                 <td>
+                    {!! Form::hidden('purchases[' . $row_count . '][selling_price_tax_type]', $product->tax_type ?? 'exclusive') !!}
                     @if(session('business.enable_editing_product_from_purchase'))
-                        {!! Form::text('purchases[' . $row_count . '][default_sell_price]', number_format($variation->sell_price_inc_tax, $currency_precision, $currency_details->decimal_separator, $currency_details->thousand_separator), ['class' => 'form-control input-sm input_number default_sell_price', 'required']) !!}
+                        {!! Form::text('purchases[' . $row_count . '][default_sell_price]', number_format($sell_price_to_show, $currency_precision, $currency_details->decimal_separator, $currency_details->thousand_separator), ['class' => 'form-control input-sm input_number default_sell_price', 'required']) !!}
                     @else
-                        {{ number_format($variation->sell_price_inc_tax, $currency_precision, $currency_details->decimal_separator, $currency_details->thousand_separator)}}
+                        {{ number_format($sell_price_to_show, $currency_precision, $currency_details->decimal_separator, $currency_details->thousand_separator)}}
                     @endif
                 </td>
             @endif
         @else
             @if(empty($is_purchase_order))
                 <td>
+                    {!! Form::hidden('purchases[' . $row_count . '][selling_price_tax_type]', $product->tax_type ?? 'exclusive') !!}
                     @if(session('business.enable_editing_product_from_purchase'))
-                        {!! Form::text('purchases[' . $row_count . '][default_sell_price]', number_format($variation->sell_price_inc_tax, $currency_precision, $currency_details->decimal_separator, $currency_details->thousand_separator), ['class' => 'form-control input-sm input_number default_sell_price', 'required']) !!}
+                        {!! Form::text('purchases[' . $row_count . '][default_sell_price]', number_format($sell_price_to_show, $currency_precision, $currency_details->decimal_separator, $currency_details->thousand_separator), ['class' => 'form-control input-sm input_number default_sell_price', 'required']) !!}
                     @else
-                        {{ number_format($variation->sell_price_inc_tax, $currency_precision, $currency_details->decimal_separator, $currency_details->thousand_separator)}}
+                        {{ number_format($sell_price_to_show, $currency_precision, $currency_details->decimal_separator, $currency_details->thousand_separator)}}
                     @endif
                 </td>
                 <td>
@@ -193,6 +238,28 @@
             @endphp
             <td>
                 {!! Form::text('purchases[' . $row_count . '][lot_number]', $lot_number, ['class' => 'form-control input-sm']) !!}
+            </td>
+        @endif
+        @if(session('business.enable_batch_pricing'))
+            <td>
+                @if(!empty($skip_batch_for_row))
+                    <span class="text-muted">@lang('lang_v1.standard_restock_short')</span>
+                    {!! Form::hidden('purchases[' . $row_count . '][skip_batch]', 1) !!}
+                @elseif(!empty($refill_product_batch_id))
+                    <strong>{{ $refill_batch_label }}</strong>
+                    <br><small class="text-muted">@lang('lang_v1.refill_existing_batch')</small>
+                    {!! Form::hidden('purchases[' . $row_count . '][product_batch_id]', $refill_product_batch_id) !!}
+                @else
+                    @php
+                        $batch_value = $next_batch_number ?? ($imported_data['batch_number'] ?? null);
+                    @endphp
+                    {!! Form::text('purchases[' . $row_count . '][batch_number]', $batch_value, [
+                        'class' => 'form-control input-sm batch_number_input',
+                        'readonly' => true,
+                        'title' => __('lang_v1.batch_number'),
+                    ]) !!}
+                    <small class="text-muted">@lang('lang_v1.new_batch')</small>
+                @endif
             </td>
         @endif
         @if(session('business.enable_product_expiry'))

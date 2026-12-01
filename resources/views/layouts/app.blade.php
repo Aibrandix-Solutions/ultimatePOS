@@ -180,18 +180,12 @@
             @endforeach
         @endif
         <div>
-
             <div class="overlay tw-hidden"></div>
         </div>
+
+
 </body>
-<style>
-    @media print {
-  #scrollable-container {
-    overflow: visible !important;
-    height: auto !important;
-  }
-}
-</style>
+
 <style>
     /* Ensure readable text inside Select2 single select for customer field */
     .select2-container .select2-selection__rendered {

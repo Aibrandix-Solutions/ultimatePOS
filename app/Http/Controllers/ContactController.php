@@ -300,11 +300,11 @@ class ContactController extends Controller
         $query = $this->contactUtil->getContactQuery($business_id, 'customer');
 
         if (request()->has('has_sell_due')) {
-            $query->havingRaw('(COALESCE(total_invoice, 0) - COALESCE(invoice_received, 0) - COALESCE(total_ledger_discount, 0) - COALESCE(total_sell_return, 0) + COALESCE(sell_return_paid, 0)) > 0');
+            $query->havingRaw('(COALESCE(total_invoice, 0) - COALESCE(invoice_received, 0) - COALESCE(total_ledger_discount, 0) + (COALESCE(opening_balance, 0) - COALESCE(opening_balance_paid, 0))) > 0');
         }
 
         if (request()->has('has_sell_return')) {
-            $query->havingRaw('total_sell_return > 0');
+            $query->havingRaw('(COALESCE(total_sell_return, 0) - COALESCE(sell_return_paid, 0)) > 0');
         }
 
         if (request()->has('has_advance_balance')) {
@@ -369,14 +369,24 @@ class ContactController extends Controller
         $contacts = Datatables::of($query)
             ->addColumn('address', '{{implode(", ", array_filter([$address_line_1, $address_line_2, $city, $state, $country, $zip_code]))}}')
             //    + $sell_return_paid add this in due because after paymnet for sell return not calculated 
-            ->addColumn(
-                'due',
-                '<span class="contact_due" data-orig-value="{{$total_invoice - $invoice_received - $total_ledger_discount - $total_sell_return  + $sell_return_paid}}" data-highlight=true>@format_currency($total_invoice - $invoice_received - $total_ledger_discount -  $total_sell_return + $sell_return_paid)  </span>'
-            )
-            ->addColumn(
-                'return_due',
-                '<span class="return_due" data-orig-value="{{$total_sell_return - $sell_return_paid}}" data-highlight=false>@format_currency($total_sell_return - $sell_return_paid)</span>'
-            )
+            // Due includes sell-return credit (nammabrand) and opening balance (rijal)
+            ->addColumn('due', function ($row) {
+                $opening_balance_due = ($row->opening_balance ?? 0) - ($row->opening_balance_paid ?? 0);
+                $due = ($row->total_invoice ?? 0)
+                    - ($row->invoice_received ?? 0)
+                    - ($row->total_ledger_discount ?? 0)
+                    - ($row->total_sell_return ?? 0)
+                    + ($row->sell_return_paid ?? 0)
+                    + $opening_balance_due;
+
+                return '<span class="contact_due" data-orig-value="' . $due . '" data-highlight=true>' . $this->transactionUtil->num_f($due, true) . '</span>';
+            })
+            ->addColumn('return_due', function ($row) {
+                $return_due = ($row->total_sell_return ?? 0) - ($row->sell_return_paid ?? 0);
+                $return_due = max(0, $return_due);
+
+                return '<span class="return_due" data-orig-value="' . $return_due . '" data-highlight=false>' . $this->transactionUtil->num_f($return_due, true) . '</span>';
+            })
             ->addColumn(
                 'action',
                 function ($row) {
@@ -390,8 +400,10 @@ class ContactController extends Controller
                     <ul class="dropdown-menu dropdown-menu-left" role="menu">';
 
                     $html .= '<li><a href="' . action([\App\Http\Controllers\TransactionPaymentController::class, 'getPayContactDue'], [$row->id]) . '?type=sell" class="pay_sale_due"><i class="fas fa-money-bill-alt" aria-hidden="true"></i>' . __('lang_v1.pay') . '</a></li>';
-                    $return_due = $row->total_sell_return - $row->sell_return_paid;
-                    if ($return_due > 0) {
+                    
+                    $gross_return_due = $row->total_sell_return - $row->sell_return_paid;
+                    
+                    if ($gross_return_due > 0) {
                         $html .= '<li><a href="' . action([\App\Http\Controllers\TransactionPaymentController::class, 'getPayContactDue'], [$row->id]) . '?type=sell_return" class="pay_purchase_due"><i class="fas fa-money-bill-alt" aria-hidden="true"></i>' . __('lang_v1.pay_sell_return_due') . '</a></li>';
                     }
 
@@ -767,46 +779,80 @@ class ContactController extends Controller
         }
 
         if (request()->ajax()) {
-            $business_id = request()->session()->get('user.business_id');
-            $contact = Contact::where('business_id', $business_id)->find($id);
+            try {
+                $business_id = request()->session()->get('user.business_id');
+                $contact = Contact::where('business_id', $business_id)->find($id);
 
-            if (!$this->moduleUtil->isSubscribed($business_id)) {
-                return $this->moduleUtil->expiredResponse();
-            }
-
-            $types = [];
-            if (auth()->user()->can('supplier.create')) {
-                $types['supplier'] = __('report.supplier');
-            }
-            if (auth()->user()->can('customer.create')) {
-                $types['customer'] = __('report.customer');
-            }
-            if (auth()->user()->can('supplier.create') && auth()->user()->can('customer.create')) {
-                $types['both'] = __('lang_v1.both_supplier_customer');
-            }
-
-            $customer_groups = CustomerGroup::forDropdown($business_id);
-
-            $ob_transaction = Transaction::where('contact_id', $id)
-                ->where('type', 'opening_balance')
-                ->first();
-            $opening_balance = !empty($ob_transaction->final_total) ? $ob_transaction->final_total : 0;
-
-            //Deduct paid amount from opening balance.
-            if (!empty($opening_balance)) {
-                $opening_balance_paid = $this->transactionUtil->getTotalAmountPaid($ob_transaction->id);
-                if (!empty($opening_balance_paid)) {
-                    $opening_balance = $opening_balance - $opening_balance_paid;
+                if (empty($contact)) {
+                    abort(404);
                 }
 
-                $opening_balance = $this->commonUtil->num_f($opening_balance);
+                if (!$this->moduleUtil->isSubscribed($business_id)) {
+                    return $this->moduleUtil->expiredResponse();
+                }
+
+                $types = [];
+                if (auth()->user()->can('supplier.create')) {
+                    $types['supplier'] = __('report.supplier');
+                }
+                if (auth()->user()->can('customer.create')) {
+                    $types['customer'] = __('report.customer');
+                }
+                if (auth()->user()->can('supplier.create') && auth()->user()->can('customer.create')) {
+                    $types['both'] = __('lang_v1.both_supplier_customer');
+                }
+
+                $customer_groups = CustomerGroup::forDropdown($business_id);
+
+                $ob_transaction = Transaction::where('contact_id', $id)
+                    ->where('type', 'opening_balance')
+                    ->first();
+
+                $opening_balance = 0;
+                if (!empty($ob_transaction) && !empty($ob_transaction->final_total)) {
+                    $opening_balance = $ob_transaction->final_total;
+
+                    // Direct query avoids dependency on TransactionUtil method versions across environments
+                    $opening_balance_paid = TransactionPayment::where('transaction_id', $ob_transaction->id)
+                        ->where(function ($q) {
+                            $q->where('method', '!=', 'cheque')
+                              ->orWhere('cheque_status', 'cleared');
+                        })
+                        ->sum('amount');
+
+                    if (!empty($opening_balance_paid)) {
+                        $opening_balance = $opening_balance - $opening_balance_paid;
+                    }
+
+                    $opening_balance = $this->commonUtil->num_f($opening_balance);
+                }
+
+                //Added check because $users is of no use if enable_contact_assign if false
+                $users = config('constants.enable_contact_assign') ? User::forDropdown($business_id, false, false, false, true) : [];
+
+                // Render the view eagerly so any Blade exception is caught by this try-catch
+                $html = view('contact.edit', compact('contact', 'types', 'customer_groups', 'opening_balance', 'users'))->render();
+
+                return response($html, 200)
+                    ->header('Content-Type', 'text/html')
+                    ->header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')
+                    ->header('Pragma', 'no-cache')
+                    ->header('Expires', '0');
+            } catch (\Exception $e) {
+                \Log::error('ContactController@edit failed for contact ' . $id . ': ' . $e->getMessage(), [
+                    'contact_id' => $id,
+                    'file'       => $e->getFile(),
+                    'line'       => $e->getLine(),
+                    'trace'      => $e->getTraceAsString(),
+                ]);
+
+                return response()->json([
+                    'success' => false,
+                    'error'   => $e->getMessage(),
+                    'file'    => basename($e->getFile()),
+                    'line'    => $e->getLine(),
+                ], 500);
             }
-
-            //Added check because $users is of no use if enable_contact_assign if false
-            $users = config('constants.enable_contact_assign') ? User::forDropdown($business_id, false, false, false, true) : [];
-
-            return view('contact.edit')
-                ->with(compact('contact', 'types', 'customer_groups', 'opening_balance', 'users'));
         }
     }
 
@@ -1880,11 +1926,7 @@ class ContactController extends Controller
             foreach ($unpaid_invoices as $invoice) {
                 $paid_amount = $invoice->payment_lines
                     ->filter(function ($pl) {
-                        if ($pl->method !== 'cheque') {
-                            return true;
-                        }
-
-                        return $pl->cheque_status === 'cleared';
+                        return \App\Utils\Util::chequePaymentCountsTowardContactDue($pl);
                     })
                     ->sum('amount');
                 $invoice->remaining_amount = $invoice->final_total - $paid_amount;
@@ -1906,7 +1948,7 @@ class ContactController extends Controller
     {
         if (request()->ajax()) {
             $business_id = request()->session()->get('user.business_id');
-            $due = $this->transactionUtil->getContactDue($contact_id, $business_id);
+            $due = $this->transactionUtil->getContactDue($contact_id, $business_id, true);
 
             $output = $due != 0 ? $this->transactionUtil->num_f($due, true) : '';
 

@@ -15,6 +15,13 @@
                             'data-error-msg' => __('lang_v1.required_advance_balance_not_available'),
                         ]) !!}
                     </div>
+                    <div class="col-md-12 mb-12 hide" id="advance_deduct_checkbox_wrapper" style="margin-top:4px;">
+                        <label style="font-weight: 600; cursor: pointer; color: #161160;">
+                            {!! Form::checkbox('deduct_from_advance', 1, false, ['id' => 'deduct_from_advance']) !!}
+                            Use Advance Balance to pay this bill
+                            <span id="advance_auto_deduct_text" style="color:#d97706; font-weight:700; margin-left:8px;"></span>
+                        </label>
+                    </div>
 
                     <div class="col-md-12 mb-12 apply_to_old_dues_wrapper" style="margin-top:6px;">
                         {!! Form::hidden('apply_payment_to_old_dues', 0) !!}
@@ -25,6 +32,19 @@
                         <small class="help-block" style="margin: 2px 0 0;">
                             If unchecked, payment reduces previous dues first (oldest first) and the current invoice will remain due.
                         </small>
+                    </div>
+
+                    <div class="col-md-12 mb-12 hide" id="pos_receipt_due_preview" style="margin-top:8px;">
+                        <div style="border: 1px dashed rgba(22,17,96,0.25); border-radius: 8px; background: #f8fafc; padding: 10px 12px;">
+                            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+                                <span style="font-weight:600; color:#111827;">Previous Due:</span>
+                                <span id="pos_receipt_previous_due" style="font-weight:700; color:#111827;">0</span>
+                            </div>
+                            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:6px;">
+                                <span style="font-weight:700; color:#161160;">Amount Payable:</span>
+                                <span id="pos_receipt_amount_payable" style="font-weight:700; color:#161160;">0</span>
+                            </div>
+                        </div>
                     </div>
                     <div class="col-md-7">
                         <div class="row">

@@ -70,6 +70,11 @@ class Util
 
         $formatted = number_format($input_number, $currency_precision, $decimal_separator, $thousand_separator);
 
+        // Remove trailing zeros for quantities (e.g. 1.00 → 1, 2.50 → 2.5)
+        if ($is_quantity && $currency_precision > 0) {
+            $formatted = rtrim(rtrim($formatted, '0'), $decimal_separator);
+        }
+
         if ($add_symbol) {
             $currency_symbol_placement = !empty($business_details) ? $business_details->currency_symbol_placement : session('business.currency_symbol_placement');
             $symbol = !empty($business_details) ? $business_details->currency_symbol : session('currency')['symbol'];
@@ -829,7 +834,12 @@ class Util
         foreach ($data as $key => $value) {
             //Replace contact name
             if (strpos($value, '{contact_name}') !== false) {
-                $contact_name = empty($contact) ? $transaction->contact->name : $contact->name;
+                $contact_name = '';
+                if (!empty($contact)) {
+                    $contact_name = $contact->name;
+                } elseif (!empty($transaction->contact)) {
+                    $contact_name = $transaction->contact->name;
+                }
 
                 $data[$key] = str_replace('{contact_name}', $contact_name, $data[$key]);
             }
@@ -1293,13 +1303,48 @@ class Util
     }
 
     /**
+     * SQL fragment: payments that reduce a contact's displayed due.
+     * Pending cheques count; bounced cheques do not.
+     */
+    public static function sqlPaymentCountsTowardContactDue($alias = 'transaction_payments')
+    {
+        return "({$alias}.method != 'cheque' OR {$alias}.cheque_status IS NULL OR {$alias}.cheque_status IN ('cleared', 'pending'))";
+    }
+
+    /**
+     * SQL fragment: only cleared cheque payments count (cash-register / payment-status logic).
+     */
+    public static function sqlPaymentCountsAsClearedOnly($alias = 'transaction_payments')
+    {
+        return "({$alias}.method != 'cheque' OR {$alias}.cheque_status = 'cleared')";
+    }
+
+    /**
+     * Whether a cheque payment line should reduce displayed contact due.
+     */
+    public static function chequePaymentCountsTowardContactDue($payment_line)
+    {
+        if (empty($payment_line) || (is_array($payment_line) ? ($payment_line['method'] ?? '') : ($payment_line->method ?? '')) !== 'cheque') {
+            return true;
+        }
+
+        $status = is_array($payment_line) ? ($payment_line['cheque_status'] ?? null) : ($payment_line->cheque_status ?? null);
+
+        return $status === null || in_array($status, ['cleared', 'pending'], true);
+    }
+
+    /**
      * Retrieves sum of due amount of a contact
      *
      * @param  int  $contact_id
      * @return mixed
      */
-    public function getContactDue($contact_id, $business_id = null)
+    public function getContactDue($contact_id, $business_id = null, $include_pending_cheques_as_paid = true)
     {
+        $payment_sum_condition = $include_pending_cheques_as_paid
+            ? self::sqlPaymentCountsTowardContactDue()
+            : self::sqlPaymentCountsAsClearedOnly();
+
         // aad type sell_return for to calculate total_sell_return 
         $query = Contact::where('contacts.id', $contact_id)
             ->join('transactions AS t', 'contacts.id', '=', 't.contact_id')
@@ -1307,12 +1352,12 @@ class Util
             ->select(
                 DB::raw("SUM(IF(t.status = 'final' AND t.type = 'sell', final_total, 0)) as total_invoice"),
                 DB::raw("SUM(IF(t.type = 'purchase', final_total, 0)) as total_purchase"),
-                DB::raw("SUM(IF(t.status = 'final' AND t.type = 'sell', (SELECT COALESCE(SUM(IF(is_return = 1,-1*amount,amount)), 0) FROM transaction_payments WHERE transaction_payments.transaction_id=t.id AND (transaction_payments.method != 'cheque' OR transaction_payments.cheque_status = 'cleared')), 0)) as total_paid"),
-                DB::raw("SUM(IF(t.type = 'purchase', (SELECT COALESCE(SUM(amount), 0) FROM transaction_payments WHERE transaction_payments.transaction_id=t.id AND (transaction_payments.method != 'cheque' OR transaction_payments.cheque_status = 'cleared')), 0)) as purchase_paid"),
-                DB::raw("SUM(IF(t.type = 'sell_return', (SELECT COALESCE(SUM(amount), 0) FROM transaction_payments WHERE transaction_payments.transaction_id=t.id AND (transaction_payments.method != 'cheque' OR transaction_payments.cheque_status = 'cleared')), 0)) as sell_return_paid"),
+                DB::raw("SUM(IF(t.status = 'final' AND t.type = 'sell', (SELECT COALESCE(SUM(IF(is_return = 1,-1*amount,amount)), 0) FROM transaction_payments WHERE transaction_payments.transaction_id=t.id AND {$payment_sum_condition}), 0)) as total_paid"),
+                DB::raw("SUM(IF(t.type = 'purchase', (SELECT COALESCE(SUM(amount), 0) FROM transaction_payments WHERE transaction_payments.transaction_id=t.id AND {$payment_sum_condition}), 0)) as purchase_paid"),
+                DB::raw("SUM(IF(t.type = 'sell_return', (SELECT COALESCE(SUM(amount), 0) FROM transaction_payments WHERE transaction_payments.transaction_id=t.id AND {$payment_sum_condition}), 0)) as sell_return_paid"),
                 DB::raw("SUM(IF(t.type = 'opening_balance', final_total, 0)) as opening_balance"),
                 DB::raw("SUM(IF(t.type = 'sell_return', final_total, 0)) as total_sell_return"),
-                DB::raw("SUM(IF(t.type = 'opening_balance', (SELECT COALESCE(SUM(amount), 0) FROM transaction_payments WHERE transaction_payments.transaction_id=t.id AND (transaction_payments.method != 'cheque' OR transaction_payments.cheque_status = 'cleared')), 0)) as opening_balance_paid")
+                DB::raw("SUM(IF(t.type = 'opening_balance', (SELECT COALESCE(SUM(amount), 0) FROM transaction_payments WHERE transaction_payments.transaction_id=t.id AND {$payment_sum_condition}), 0)) as opening_balance_paid")
             );
         if (!empty($business_id)) {
             $query->where('contacts.business_id', $business_id);

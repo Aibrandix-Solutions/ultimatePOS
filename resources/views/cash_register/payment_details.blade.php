@@ -234,7 +234,26 @@
           @lang('lang_v1.credit_sales'):
         </th>
         <td>
-          <b><span class="display_currency" data-currency_symbol="true">{{ $details['transaction_details']->total_sales - $register_details->total_sale }}</span></b>
+          @php
+            $in_period_sales = (float) ($details['transaction_details']->total_sales ?? 0);
+            $total_sell_return = (float) ($details['total_sell_return'] ?? 0);
+            // Net sales for the period = gross sales - sell returns
+            $net_in_period_sales = max(0, $in_period_sales - $total_sell_return);
+            // Use accurate buckets: payments made on current-period sells only
+            $current_period_payments = (float) ($details['current_period_payments'] ?? 0);
+            $old_due_collection = (float) ($details['old_due_collection'] ?? 0);
+            //Credit sales = current period net sales not yet covered by current-invoice payments
+            $credit_sales = max(0, $net_in_period_sales - $current_period_payments);
+          @endphp
+          <b><span class="display_currency" data-currency_symbol="true">{{ $credit_sales }}</span></b>
+        </td>
+      </tr>
+      <tr class="success">
+        <th>
+          Old Due Collection:
+        </th>
+        <td>
+          <b><span class="display_currency" data-currency_symbol="true">{{ $old_due_collection }}</span></b>
         </td>
       </tr>
       <tr class="success">

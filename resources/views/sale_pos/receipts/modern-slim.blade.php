@@ -13,16 +13,16 @@
         box-sizing: border-box;
     }
     @page {
-        margin: 5px;
+        margin: 2px 0;
     }
     body {
         font-family: Arial, Helvetica, sans-serif;
-        font-size: 11px;
+        font-size: 13px;
         color: #000 !important;
         line-height: 1.2;
         background: #fff;
-        margin: 5px;
-        padding: 5px;
+        margin: 0;
+        padding: 0 4px;
     }
     a, a:visited, a:hover, a:active {
         color: #000 !important;
@@ -31,10 +31,10 @@
 
     /* ===== Receipt Container ===== */
     .receipt {
-        width: calc(100% - 12px);
-        max-width: calc(100% - 12px);
-        margin: 0 auto;
-        padding: 2px 0;
+        width: 100%;
+        max-width: 100%;
+        margin: 0;
+        padding: 0 2px;
         color: #000 !important;
     }
     .receipt * {
@@ -57,24 +57,24 @@
 
     /* ===== Header ===== */
     .header-tagline {
-        font-size: 10px;
+        font-size: 12px;
         font-style: italic;
         margin-bottom: 1px;
     }
     .business-name {
-        font-size: 15px;
+        font-size: 17px;
         font-weight: 700;
         text-transform: uppercase;
         margin-bottom: 1px;
         letter-spacing: 0.3px;
     }
     .business-info {
-        font-size: 10px;
+        font-size: 12px;
         line-height: 1.3;
         margin-bottom: 1px;
     }
     .sub-heading {
-        font-size: 13px;
+        font-size: 15px;
         font-weight: 700;
         text-transform: uppercase;
         margin: 2px 0;
@@ -102,7 +102,7 @@
         display: flex;
         justify-content: space-between;
         align-items: flex-start;
-        font-size: 10px;
+        font-size: 12px;
         line-height: 1.3;
         gap: 2px;
     }
@@ -111,7 +111,7 @@
         flex-shrink: 0;
     }
     .info-line {
-        font-size: 10px;
+        font-size: 12px;
         line-height: 1.3;
         word-break: break-word;
     }
@@ -120,7 +120,7 @@
     .ptable {
         width: 100%;
         border-collapse: collapse;
-        font-size: 10px;
+        font-size: 13px;
         table-layout: fixed;
     }
     .ptable thead {
@@ -129,52 +129,112 @@
     .ptable th {
         font-weight: 700;
         padding: 1px 1px;
-        font-size: 9px;
+        font-size: 10px;
         text-align: left;
-        overflow: hidden;
+        overflow: visible;
         white-space: nowrap;
-        text-overflow: ellipsis;
     }
     .ptable th.r { text-align: right; }
     .ptable td {
         padding: 2px 1px;
         vertical-align: top;
-        font-size: 10px;
+        font-size: 13px;
         word-wrap: break-word;
         overflow-wrap: break-word;
     }
     .ptable tbody tr {
-        border-bottom: 1px dashed #ddd;
+        border-bottom: none;
     }
     .ptable tbody tr:last-child {
         border-bottom: none;
     }
 
-    .c-sno  { width: 5%;  text-align: left; vertical-align: top; }
-    .c-type { width: 18%; text-align: left; }
-    .c-qty  { width: 10%; text-align: right; }
-    .c-uprc { width: 28%; text-align: right; }
-    .c-disc { width: 15%; text-align: right; }
-    .c-tot  { width: 24%; text-align: right; }
+    col.col-sno  { width: 4%; }
+    col.col-type { width: 12%; }
+    col.col-qty  { width: 10%; }
+    col.col-uprc { width: 26%; }
+    col.col-disc { width: 12%; }
+    col.col-tot  { width: 36%; }
+
+    .ptable-no-disc col.col-type { width: 12%; }
+    .ptable-no-disc col.col-qty  { width: 10%; }
+    .ptable-no-disc col.col-uprc { width: 30%; }
+    .ptable-no-disc col.col-tot  { width: 44%; }
+
+    .c-sno  { text-align: left; vertical-align: top; }
+    .c-type {
+        text-align: left;
+        white-space: nowrap;
+        padding-right: 4px;
+        overflow: visible;
+    }
+    .c-qty {
+        text-align: left;
+        white-space: nowrap;
+        padding-left: 2px;
+        padding-right: 2px;
+        overflow: visible;
+    }
+    .c-uprc { text-align: right; white-space: nowrap; padding-right: 2px; }
+    .c-disc { text-align: right; white-space: nowrap; padding-left: 2px; padding-right: 2px; }
+    .c-tot  { text-align: right; white-space: nowrap; font-weight: 700; padding-left: 2px; padding-right: 1px; }
+
+    .ptable th.c-type,
+    .ptable th.c-qty,
+    .ptable th.c-uprc,
+    .ptable th.c-disc,
+    .ptable th.c-tot,
+    .ptable td.c-type,
+    .ptable td.c-qty,
+    .ptable td.c-uprc,
+    .ptable td.c-disc,
+    .ptable td.c-tot {
+        word-wrap: normal;
+        overflow-wrap: normal;
+        word-break: keep-all;
+        overflow: visible;
+    }
+
+    .detail-row td.c-type,
+    .detail-row td.c-qty,
+    .detail-row td.c-uprc,
+    .detail-row td.c-disc,
+    .detail-row td.c-tot,
+    .modifier-row td.c-type,
+    .modifier-row td.c-qty,
+    .modifier-row td.c-uprc,
+    .modifier-row td.c-disc,
+    .modifier-row td.c-tot {
+        font-size: 10px;
+        line-height: 1.15;
+        letter-spacing: -0.2px;
+    }
+
+    .ptable thead tr:nth-child(2) th.c-type,
+    .ptable thead tr:nth-child(2) th.c-qty {
+        font-size: 9px;
+        padding-right: 2px;
+        padding-left: 1px;
+    }
 
     .item-name {
         font-weight: normal;
-        font-size: 10px;
+        font-size: 13px;
         word-wrap: break-word;
     }
     .item-sub {
-        font-size: 9px;
-        color: #555 !important;
+        font-size: 11px;
+        color: #000000 !important;
         margin-top: 0;
     }
     .detail-row td {
-        font-size: 9px;
+        font-size: 12px;
         padding: 1px 1px;
-        border-bottom: 1px dashed #ccc;
+        border-bottom: 1px dashed #ddd;
     }
     .modifier-row td {
-        font-size: 9px;
-        color: #555 !important;
+        font-size: 12px;
+        color: #000000 !important;
         padding: 1px 1px;
     }
 
@@ -184,7 +244,7 @@
         justify-content: space-between;
         align-items: baseline;
         padding: 0;
-        font-size: 11px;
+        font-size: 13px;
         line-height: 1.4;
     }
     .tot-row .lbl {
@@ -202,9 +262,9 @@
         justify-content: space-between;
         align-items: baseline;
         padding: 2px 0;
-        font-size: 15px;
+        font-size: 17px;
         font-weight: 900;
-        border-top: 2px solid #000;
+        border-top: none;
         border-bottom: 2px solid #000;
         margin: 2px 0;
     }
@@ -214,9 +274,9 @@
         justify-content: space-between;
         align-items: baseline;
         padding: 2px 0;
-        font-size: 14px;
+        font-size: 16px;
         font-weight: 800;
-        border-top: 1px solid #000;
+        border-top: none;
         border-bottom: 1px solid #000;
         margin: 2px 0;
     }
@@ -225,22 +285,27 @@
         margin: 2px 0;
     }
     .receipt-balance .headline {
-        font-size: 13px;
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        font-size: 15px;
         font-weight: 900;
         text-transform: uppercase;
-        border-top: 2px solid #000;
-        border-bottom: 1px solid #000;
+        border-top: none;
+        border-bottom: none;
         padding: 2px 0 1px 0;
         margin-bottom: 2px;
     }
     .receipt-balance .headline .val {
-        font-size: 14px;
+        font-size: 16px;
+        text-align: right;
+        white-space: nowrap;
     }
     .receipt-balance .balance-row {
         display: flex;
         justify-content: space-between;
         align-items: baseline;
-        font-size: 11px;
+        font-size: 13px;
         line-height: 1.4;
         padding: 0;
     }
@@ -256,17 +321,17 @@
         display: flex;
         justify-content: space-between;
         align-items: baseline;
-        font-size: 15px;
+        font-size: 17px;
         font-weight: 900;
         border-top: 2px solid #000;
-        border-bottom: 1px solid #000;
+        border-bottom: none;
         padding: 2px 0;
         margin-top: 3px;
     }
 
     .total-words {
-        font-size: 9px;
-        color: #555 !important;
+        font-size: 11px;
+        color: #000000 !important;
         margin: 0;
         font-style: italic;
     }
@@ -274,10 +339,10 @@
     .due-note-block {
         margin: 2px 0;
         padding-top: 2px;
-        border-top: 1px solid #000;
+        border-top: none;
     }
     .due-note-title {
-        font-size: 10px;
+        font-size: 12px;
         font-weight: 700;
         margin-bottom: 1px;
     }
@@ -285,7 +350,7 @@
         display: flex;
         justify-content: space-between;
         align-items: baseline;
-        font-size: 10px;
+        font-size: 12px;
         line-height: 1.3;
         gap: 6px;
     }
@@ -300,7 +365,7 @@
 
     /* ===== Notes ===== */
     .notes-section {
-        font-size: 10px;
+        font-size: 12px;
         line-height: 1.3;
         margin: 2px 0;
         padding: 1px 0;
@@ -309,32 +374,53 @@
     /* ===== Footer ===== */
     .footer-text {
         text-align: center;
-        font-size: 10px;
+        font-size: 12px;
         margin: 2px 0;
         line-height: 1.3;
     }
     .thank-you {
         text-align: center;
-        font-size: 10px;
-        color: #666 !important;
+        font-size: 12px;
+        color: #000000 !important;
         margin-top: 3px;
         padding-top: 2px;
     }
 
     /* ===== Print Styles ===== */
     @media print {
+        @page {
+            margin: 0 1mm;
+        }
         body {
-            font-size: 14px;
-            font-family: Arial, Helvetica, sans-serif;
+            font-size: 13px;
+            font-family: Roboto, Helvetica, sans-serif;
+            margin: 0;
+            padding: 0 3px;
         }
         .receipt {
-            width: calc(100% - 12px);
-            max-width: calc(100% - 12px);
-            margin: 0 auto;
-            padding: 0;
+            width: 100%;
+            max-width: 100%;
+            margin: 0;
+            padding: 0 2px;
         }
         .receipt-logo {
             max-height: 100px;
+        }
+        .ptable th {
+            font-size: 9px !important;
+        }
+        .detail-row td.c-type,
+        .detail-row td.c-qty,
+        .detail-row td.c-uprc,
+        .detail-row td.c-disc,
+        .detail-row td.c-tot,
+        .modifier-row td.c-type,
+        .modifier-row td.c-qty,
+        .modifier-row td.c-uprc,
+        .modifier-row td.c-disc,
+        .modifier-row td.c-tot {
+            font-size: 10px !important;
+            letter-spacing: -0.3px;
         }
         .hidden-print,
         .hidden-print * {
@@ -376,7 +462,7 @@
                 </div>
             @endif
 
-            <div class="sep"></div>
+            {{-- line removed per user request --}}
 
             {{-- Address & Contact --}}
             <div class="text-center business-info">
@@ -419,12 +505,12 @@
 
         {{-- Tax Info --}}
         @if(!empty($receipt_details->tax_info1))
-            <div class="text-center" style="font-size:12px;">
+            <div class="text-center" style="font-size: 14px;">
                 <strong>{{ $receipt_details->tax_label1 }}</strong> {{ $receipt_details->tax_info1 }}
             </div>
         @endif
         @if(!empty($receipt_details->tax_info2))
-            <div class="text-center" style="font-size:12px;">
+            <div class="text-center" style="font-size: 14px;">
                 <strong>{{ $receipt_details->tax_label2 }}</strong> {{ $receipt_details->tax_info2 }}
             </div>
         @endif
@@ -434,55 +520,50 @@
             <div class="text-center sub-heading">{!! $receipt_details->invoice_heading !!}</div>
         @endif
 
-        <div class="sep"></div>
+        {{-- line removed per user request --}}
 
-        {{-- ========== INVOICE DETAILS ========== --}}
-        <div class="info-row">
-            <span>{!! $receipt_details->invoice_no_prefix !!} {{$receipt_details->invoice_no}}</span>
-            @if(!empty($receipt_details->added_by))
-                <span class="r">Cashier: {{$receipt_details->added_by}}</span>
-            @elseif(!$isWalkInCustomer && !empty($receipt_details->sales_person_label))
-                <span class="r">{{$receipt_details->sales_person_label}} {{$receipt_details->sales_person}}</span>
-            @endif
-        </div>
+        {{-- ========== INVOICE DETAILS: 2-column layout ========== --}}
+        <div style="display:flex; justify-content:space-between; align-items:flex-start; font-size: 12px; line-height:1.4;">
 
-        <div class="info-row">
-            <span>{{$receipt_details->invoice_date}}</span>
-        </div>
-
-        @if(!$isWalkInCustomer && !empty($receipt_details->due_date_label))
-            <div class="info-line">
-                <strong>{{$receipt_details->due_date_label}}</strong> {{$receipt_details->due_date ?? ''}}
-            </div>
-        @endif
-
-        {{-- Customer --}}
-        @if(!$isWalkInCustomer && (!empty($receipt_details->customer_label) || !empty($receipt_details->customer_info)))
-            <div class="info-line">
-                @if(!empty($receipt_details->customer_label))
-                    <strong>{{$receipt_details->customer_label}}</strong>
+            {{-- LEFT: Customer details --}}
+            <div style="flex:1; padding-right:2px;">
+                @if(!$isWalkInCustomer && (!empty($receipt_details->customer_label) || !empty($receipt_details->customer_info)))
+                    <div>
+                        @if(!empty($receipt_details->customer_label))
+                            <strong>{{$receipt_details->customer_label}}</strong>
+                        @endif
+                        @if(!empty($receipt_details->customer_info))
+                            {!! $receipt_details->customer_info !!}
+                        @endif
+                    </div>
                 @endif
-                @if(!empty($receipt_details->customer_info))
-                    {!! preg_replace('/<br\s*\/?\>?\s*Mobile\s*:.*$/i', '', $receipt_details->customer_info) !!}
+                @if(!$isWalkInCustomer && !empty($receipt_details->client_id_label))
+                    <div><strong>{{ $receipt_details->client_id_label }}</strong> {{ $receipt_details->client_id }}</div>
+                @endif
+                @if(!$isWalkInCustomer && !empty($receipt_details->customer_tax_label))
+                    <div><strong>{{ $receipt_details->customer_tax_label }}</strong> {{ $receipt_details->customer_tax_number }}</div>
+                @endif
+                @if(!$isWalkInCustomer && !empty($receipt_details->customer_custom_fields))
+                    <div>{!! $receipt_details->customer_custom_fields !!}</div>
                 @endif
             </div>
-        @endif
 
-        @if(!$isWalkInCustomer && !empty($receipt_details->client_id_label))
-            <div class="info-line">
-                <strong>{{ $receipt_details->client_id_label }}</strong> {{ $receipt_details->client_id }}
+            {{-- RIGHT: Cashier + Invoice No + Date --}}
+            <div style="text-align:right; flex-shrink:0;">
+                @if(!empty($receipt_details->added_by))
+                    <div>Cashier: {{$receipt_details->added_by}}</div>
+                @elseif(!$isWalkInCustomer && !empty($receipt_details->sales_person_label))
+                    <div>{{$receipt_details->sales_person_label}} {{$receipt_details->sales_person}}</div>
+                @endif
+                <div>{!! $receipt_details->invoice_no_prefix !!} {{$receipt_details->invoice_no}}</div>
+                <div>{{$receipt_details->invoice_date}}</div>
+                @if(!$isWalkInCustomer && !empty($receipt_details->due_date_label))
+                    <div><strong>{{$receipt_details->due_date_label}}</strong> {{$receipt_details->due_date ?? ""}}</div>
+                @endif
             </div>
-        @endif
 
-        @if(!$isWalkInCustomer && !empty($receipt_details->customer_tax_label))
-            <div class="info-line">
-                <strong>{{ $receipt_details->customer_tax_label }}</strong> {{ $receipt_details->customer_tax_number }}
-            </div>
-        @endif
+        </div>
 
-        @if(!$isWalkInCustomer && !empty($receipt_details->customer_custom_fields))
-            <div class="info-line">{!! $receipt_details->customer_custom_fields !!}</div>
-        @endif
 
         @if(!$isWalkInCustomer && !empty($receipt_details->customer_rp_label))
             <div class="info-row">
@@ -607,7 +688,19 @@
             $nameColspan = $hidePrice ? 1 : ($hasDisc ? 5 : 4);
         @endphp
 
-        <table class="ptable">
+        <table class="ptable {{ $hasDisc ? 'ptable-has-disc' : 'ptable-no-disc' }}">
+            <colgroup>
+                <col class="col-sno">
+                @if(empty($receipt_details->hide_price))
+                <col class="col-type">
+                <col class="col-qty">
+                <col class="col-uprc">
+                @if($hasDisc)
+                <col class="col-disc">
+                @endif
+                <col class="col-tot">
+                @endif
+            </colgroup>
             <thead>
                 {{-- Header row 1: # | Item (full span) --}}
                 <tr>
@@ -616,10 +709,10 @@
                 </tr>
                 {{-- Header row 2: blank | Type | Qty | Price | [Disc] | Total --}}
                 @if(empty($receipt_details->hide_price))
-                <tr style="font-size:9px; border-bottom: 1px solid #000;">
+                <tr style="font-size: 12px; border-bottom: 1px solid #000;">
                     <th class="c-sno"></th>
                     <th class="c-type" style="text-align:left;">Type</th>
-                    <th class="c-qty r">Qty</th>
+                    <th class="c-qty">Qty</th>
                     <th class="c-uprc r">Price</th>
                     @if(!empty($receipt_details->item_discount_label))
                         <th class="c-disc r">Disc</th>
@@ -674,15 +767,15 @@
                     <tr class="detail-row">
                         <td class="c-sno"></td>
                         <td class="c-type">{{$line['units']}}</td>
-                        <td class="c-qty" style="text-align:right;">{{$line['quantity']}}</td>
-                        <td class="c-uprc" style="text-align:right;">{{$line['unit_price_before_discount']}}</td>
+                        <td class="c-qty">{{$line['quantity']}}</td>
+                        <td class="c-uprc">{{$line['unit_price_before_discount']}}</td>
                         @if(!empty($receipt_details->item_discount_label))
-                            <td class="c-disc" style="text-align:right;">{{$line['line_discount'] ?? '0.00'}}</td>
+                            <td class="c-disc">{{$line['line_discount'] ?? '0.00'}}</td>
                         @endif
                         @if(!empty($receipt_details->discounted_unit_price_label))
-                            <td class="c-disc" style="text-align:right;">{{$line['unit_price_inc_tax']}}</td>
+                            <td class="c-disc">{{$line['unit_price_inc_tax']}}</td>
                         @endif
-                        <td class="c-tot" style="text-align:right; font-weight:700;">{{$line['line_total']}}</td>
+                        <td class="c-tot">{{$line['line_total']}}</td>
                     </tr>
                     @endif
 
@@ -701,15 +794,15 @@
                             <tr class="modifier-row">
                                 <td></td>
                                 <td class="c-type">{{$modifier['units']}}</td>
-                                <td style="text-align:right;">{{$modifier['quantity']}}</td>
-                                <td style="text-align:right;">{{$modifier['unit_price_inc_tax']}}</td>
+                                <td class="c-qty">{{$modifier['quantity']}}</td>
+                                <td class="c-uprc">{{$modifier['unit_price_inc_tax']}}</td>
                                 @if(!empty($receipt_details->discounted_unit_price_label))
-                                    <td style="text-align:right;">{{$modifier['unit_price_exc_tax']}}</td>
+                                    <td class="c-disc">{{$modifier['unit_price_exc_tax']}}</td>
                                 @endif
                                 @if(!empty($receipt_details->item_discount_label))
-                                    <td style="text-align:right;">0.00</td>
+                                    <td class="c-disc">0.00</td>
                                 @endif
-                                <td style="text-align:right;">{{$modifier['line_total']}}</td>
+                                <td class="c-tot">{{$modifier['line_total']}}</td>
                             </tr>
                             @endif
                         @endforeach
@@ -737,12 +830,7 @@
 
         @if(empty($receipt_details->hide_price))
             {{-- Subtotal --}}
-            @if($showSubtotalRow)
-                <div class="tot-row">
-                    <span class="lbl">{!! $receipt_details->subtotal_label !!}</span>
-                    <span class="val">{{$receipt_details->subtotal}}</span>
-                </div>
-            @endif
+            {{-- Subtotal row removed: duplicate of SUB TOTAL headline --}}
 
             {{-- Shipping --}}
             @if(!empty($receipt_details->shipping_charges))
@@ -875,7 +963,7 @@
         @if(empty($receipt_details->hide_price) && !empty($receipt_details->tax_summary_label))
             @if(!empty($receipt_details->taxes))
                 <div class="sep"></div>
-                <div class="text-center" style="font-size:12px;font-weight:700;">{{$receipt_details->tax_summary_label}}</div>
+                <div class="text-center" style="font-size: 14px;font-weight:700;">{{$receipt_details->tax_summary_label}}</div>
                 @foreach($receipt_details->taxes as $key => $val)
                     <div class="tot-row">
                         <span class="lbl">{{$key}}</span>
@@ -885,7 +973,7 @@
             @endif
         @endif
 
-        <div class="sep"></div>
+        {{-- line removed per user request --}}
 
         {{-- ========== NOTES ========== --}}
         @if(!empty($receipt_details->additional_notes))
@@ -923,7 +1011,7 @@
             $show_website = !empty($cs['show_digipartner_website']);
             $show_phone = !empty($cs['show_digipartner_phone']);
         @endphp
-        <div style="text-align:center; font-size:10px; color:#888 !important; margin-top:5px; padding-top:3px; border-top:1px dashed #ccc;">
+        <div style="text-align:center; font-size: 12px; color:#888 !important; margin-top:5px; padding-top:3px; border-top:1px dashed #ccc;">
             Powered by : <strong>DigiPartner</strong>
             @if($show_website || $show_phone)
                 <br>

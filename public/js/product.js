@@ -1,6 +1,40 @@
 //This file contains all functions used products tab
 
 $(document).ready(function () {
+    function get_product_tax_details() {
+        var selected_tax = $('select#tax').find(':selected');
+        var tax_rate = parseFloat(selected_tax.data('rate'));
+        var tax_type = selected_tax.data('type');
+
+        if (isNaN(tax_rate) || selected_tax.val() == '') {
+            return null;
+        }
+
+        return {
+            amount: tax_rate,
+            type: tax_type || 'percentage',
+        };
+    }
+
+    function add_product_tax(amount, tax_details) {
+        if (!tax_details) {
+            return amount;
+        }
+        return amount + __calculate_amount(tax_details.type, tax_details.amount, amount);
+    }
+
+    function remove_product_tax(amount_inc_tax, tax_details) {
+        if (!tax_details) {
+            return amount_inc_tax;
+        }
+        if (tax_details.type == 'fixed') {
+            var amount = amount_inc_tax - tax_details.amount;
+            return amount < 0 ? 0 : amount;
+        }
+
+        return __get_principle(amount_inc_tax, tax_details.amount);
+    }
+
     $(document).on('ifChecked', 'input#enable_stock', function () {
         $('div#alert_quantity_div').show();
         $('div#quick_product_opening_stock_div').show();
@@ -38,19 +72,15 @@ $(document).ready(function () {
         var purchase_exc_tax = __read_number($('input#single_dpp'));
         purchase_exc_tax = purchase_exc_tax == undefined ? 0 : purchase_exc_tax;
 
-        var tax_rate = $('select#tax')
-            .find(':selected')
-            .data('rate');
-        tax_rate = tax_rate == undefined ? 0 : tax_rate;
+        var tax_details = get_product_tax_details();
 
-        var purchase_inc_tax = __add_percent(purchase_exc_tax, tax_rate);
+        var purchase_inc_tax = add_product_tax(purchase_exc_tax, tax_details);
         __write_number($('input#single_dpp_inc_tax'), purchase_inc_tax);
 
         var profit_percent = __read_number($('#profit_percent'));
-        var selling_price = __add_percent(purchase_exc_tax, profit_percent);
+        var selling_price_inc_tax = __add_percent(purchase_inc_tax, profit_percent);
+        var selling_price = remove_product_tax(selling_price_inc_tax, tax_details);
         __write_number($('input#single_dsp'), selling_price);
-
-        var selling_price_inc_tax = __add_percent(selling_price, tax_rate);
         __write_number($('input#single_dsp_inc_tax'), selling_price_inc_tax);
     });
 
@@ -60,16 +90,13 @@ $(document).ready(function () {
             var purchase_exc_tax = __read_number($('input#single_dpp'));
             purchase_exc_tax = purchase_exc_tax == undefined ? 0 : purchase_exc_tax;
 
-            var tax_rate = $('select#tax')
-                .find(':selected')
-                .data('rate');
-            tax_rate = tax_rate == undefined ? 0 : tax_rate;
+            var tax_details = get_product_tax_details();
 
-            var purchase_inc_tax = __add_percent(purchase_exc_tax, tax_rate);
+            var purchase_inc_tax = add_product_tax(purchase_exc_tax, tax_details);
             __write_number($('input#single_dpp_inc_tax'), purchase_inc_tax);
 
             var selling_price = __read_number($('input#single_dsp'));
-            var selling_price_inc_tax = __add_percent(selling_price, tax_rate);
+            var selling_price_inc_tax = add_product_tax(selling_price, tax_details);
             __write_number($('input#single_dsp_inc_tax'), selling_price_inc_tax);
         }
     });
@@ -79,64 +106,51 @@ $(document).ready(function () {
         var purchase_inc_tax = __read_number($('input#single_dpp_inc_tax'));
         purchase_inc_tax = purchase_inc_tax == undefined ? 0 : purchase_inc_tax;
 
-        var tax_rate = $('select#tax')
-            .find(':selected')
-            .data('rate');
-        tax_rate = tax_rate == undefined ? 0 : tax_rate;
+        var tax_details = get_product_tax_details();
 
-        var purchase_exc_tax = __get_principle(purchase_inc_tax, tax_rate);
+        var purchase_exc_tax = remove_product_tax(purchase_inc_tax, tax_details);
         __write_number($('input#single_dpp'), purchase_exc_tax);
         $('input#single_dpp').change();
 
         var profit_percent = __read_number($('#profit_percent'));
         profit_percent = profit_percent == undefined ? 0 : profit_percent;
-        var selling_price = __add_percent(purchase_exc_tax, profit_percent);
+        var selling_price_inc_tax = __add_percent(purchase_inc_tax, profit_percent);
+        var selling_price = remove_product_tax(selling_price_inc_tax, tax_details);
         __write_number($('input#single_dsp'), selling_price);
-
-        var selling_price_inc_tax = __add_percent(selling_price, tax_rate);
         __write_number($('input#single_dsp_inc_tax'), selling_price_inc_tax);
     });
 
     $(document).on('change', 'input#profit_percent', function (e) {
-        var tax_rate = $('select#tax')
-            .find(':selected')
-            .data('rate');
-        tax_rate = tax_rate == undefined ? 0 : tax_rate;
+        var tax_details = get_product_tax_details();
 
         var purchase_inc_tax = __read_number($('input#single_dpp_inc_tax'));
         purchase_inc_tax = purchase_inc_tax == undefined ? 0 : purchase_inc_tax;
 
-        var purchase_exc_tax = __read_number($('input#single_dpp'));
-        purchase_exc_tax = purchase_exc_tax == undefined ? 0 : purchase_exc_tax;
-
         var profit_percent = __read_number($('input#profit_percent'));
-        var selling_price = __add_percent(purchase_exc_tax, profit_percent);
+        var selling_price_inc_tax = __add_percent(purchase_inc_tax, profit_percent);
+        var selling_price = remove_product_tax(selling_price_inc_tax, tax_details);
         __write_number($('input#single_dsp'), selling_price);
-
-        var selling_price_inc_tax = __add_percent(selling_price, tax_rate);
         __write_number($('input#single_dsp_inc_tax'), selling_price_inc_tax);
     });
 
     $(document).on('change', 'input#single_dsp', function (e) {
-        var tax_rate = $('select#tax')
-            .find(':selected')
-            .data('rate');
-        tax_rate = tax_rate == undefined ? 0 : tax_rate;
+        var tax_details = get_product_tax_details();
 
         var selling_price = __read_number($('input#single_dsp'));
-        var purchase_exc_tax = __read_number($('input#single_dpp'));
-        var profit_percent = __read_number($('input#profit_percent'));
+        var selling_price_inc_tax = add_product_tax(selling_price, tax_details);
+        var purchase_inc_tax = __read_number($('input#single_dpp_inc_tax'));
+        var profit_percent;
 
         //if purchase price not set
-        if (purchase_exc_tax == 0) {
+        if (purchase_inc_tax == 0) {
             profit_percent = 0;
         } else {
-            profit_percent = __get_rate(purchase_exc_tax, selling_price);
+            profit_percent = __get_rate(purchase_inc_tax, selling_price_inc_tax);
         }
 
         __write_number($('input#profit_percent'), profit_percent);
 
-        var selling_price_inc_tax = __add_percent(selling_price, tax_rate);
+        var selling_price_inc_tax = add_product_tax(selling_price, tax_details);
         __write_number($('input#single_dsp_inc_tax'), selling_price_inc_tax);
 
         var $minSellPrice = $('input#single_min_sell_price_inc_tax');
@@ -146,22 +160,19 @@ $(document).ready(function () {
     });
 
     $(document).on('change', 'input#single_dsp_inc_tax', function (e) {
-        var tax_rate = $('select#tax')
-            .find(':selected')
-            .data('rate');
-        tax_rate = tax_rate == undefined ? 0 : tax_rate;
+        var tax_details = get_product_tax_details();
         var selling_price_inc_tax = __read_number($('input#single_dsp_inc_tax'));
 
-        var selling_price = __get_principle(selling_price_inc_tax, tax_rate);
+        var selling_price = remove_product_tax(selling_price_inc_tax, tax_details);
         __write_number($('input#single_dsp'), selling_price);
-        var purchase_exc_tax = __read_number($('input#single_dpp'));
-        var profit_percent = __read_number($('input#profit_percent'));
+        var purchase_inc_tax = __read_number($('input#single_dpp_inc_tax'));
+        var profit_percent;
 
         //if purchase price not set
-        if (purchase_exc_tax == 0) {
+        if (purchase_inc_tax == 0) {
             profit_percent = 0;
         } else {
-            profit_percent = __get_rate(purchase_exc_tax, selling_price);
+            profit_percent = __get_rate(purchase_inc_tax, selling_price_inc_tax);
         }
 
         __write_number($('input#profit_percent'), profit_percent);
@@ -289,19 +300,15 @@ $(document).ready(function () {
         var purchase_exc_tax = __read_number($(this));
         purchase_exc_tax = purchase_exc_tax == undefined ? 0 : purchase_exc_tax;
 
-        var tax_rate = $('select#tax')
-            .find(':selected')
-            .data('rate');
-        tax_rate = tax_rate == undefined ? 0 : tax_rate;
+        var tax_details = get_product_tax_details();
 
-        var purchase_inc_tax = __add_percent(purchase_exc_tax, tax_rate);
+        var purchase_inc_tax = add_product_tax(purchase_exc_tax, tax_details);
         __write_number(tr_obj.find('input.variable_dpp_inc_tax'), purchase_inc_tax);
 
         var profit_percent = __read_number(tr_obj.find('input.variable_profit_percent'));
-        var selling_price = __add_percent(purchase_exc_tax, profit_percent);
+        var selling_price_inc_tax = __add_percent(purchase_inc_tax, profit_percent);
+        var selling_price = remove_product_tax(selling_price_inc_tax, tax_details);
         __write_number(tr_obj.find('input.variable_dsp'), selling_price);
-
-        var selling_price_inc_tax = __add_percent(selling_price, tax_rate);
         __write_number(tr_obj.find('input.variable_dsp_inc_tax'), selling_price_inc_tax);
     });
 
@@ -312,84 +319,69 @@ $(document).ready(function () {
         var purchase_inc_tax = __read_number($(this));
         purchase_inc_tax = purchase_inc_tax == undefined ? 0 : purchase_inc_tax;
 
-        var tax_rate = $('select#tax')
-            .find(':selected')
-            .data('rate');
-        tax_rate = tax_rate == undefined ? 0 : tax_rate;
+        var tax_details = get_product_tax_details();
 
-        var purchase_exc_tax = __get_principle(purchase_inc_tax, tax_rate);
+        var purchase_exc_tax = remove_product_tax(purchase_inc_tax, tax_details);
         __write_number(tr_obj.find('input.variable_dpp'), purchase_exc_tax);
 
         var profit_percent = __read_number(tr_obj.find('input.variable_profit_percent'));
-        var selling_price = __add_percent(purchase_exc_tax, profit_percent);
+        var selling_price_inc_tax = __add_percent(purchase_inc_tax, profit_percent);
+        var selling_price = remove_product_tax(selling_price_inc_tax, tax_details);
         __write_number(tr_obj.find('input.variable_dsp'), selling_price);
-
-        var selling_price_inc_tax = __add_percent(selling_price, tax_rate);
         __write_number(tr_obj.find('input.variable_dsp_inc_tax'), selling_price_inc_tax);
     });
 
     $(document).on('change', 'input.variable_profit_percent', function (e) {
-        var tax_rate = $('select#tax')
-            .find(':selected')
-            .data('rate');
-        tax_rate = tax_rate == undefined ? 0 : tax_rate;
+        var tax_details = get_product_tax_details();
 
         var tr_obj = $(this).closest('tr');
         var profit_percent = __read_number($(this));
 
-        var purchase_exc_tax = __read_number(tr_obj.find('input.variable_dpp'));
-        purchase_exc_tax = purchase_exc_tax == undefined ? 0 : purchase_exc_tax;
+        var purchase_inc_tax = __read_number(tr_obj.find('input.variable_dpp_inc_tax'));
+        purchase_inc_tax = purchase_inc_tax == undefined ? 0 : purchase_inc_tax;
 
-        var selling_price = __add_percent(purchase_exc_tax, profit_percent);
+        var selling_price_inc_tax = __add_percent(purchase_inc_tax, profit_percent);
+        var selling_price = remove_product_tax(selling_price_inc_tax, tax_details);
         __write_number(tr_obj.find('input.variable_dsp'), selling_price);
-
-        var selling_price_inc_tax = __add_percent(selling_price, tax_rate);
         __write_number(tr_obj.find('input.variable_dsp_inc_tax'), selling_price_inc_tax);
     });
 
     $(document).on('change', 'input.variable_dsp', function (e) {
-        var tax_rate = $('select#tax')
-            .find(':selected')
-            .data('rate');
-        tax_rate = tax_rate == undefined ? 0 : tax_rate;
+        var tax_details = get_product_tax_details();
 
         var tr_obj = $(this).closest('tr');
         var selling_price = __read_number($(this));
-        var purchase_exc_tax = __read_number(tr_obj.find('input.variable_dpp'));
+        var selling_price_inc_tax = add_product_tax(selling_price, tax_details);
+        var purchase_inc_tax = __read_number(tr_obj.find('input.variable_dpp_inc_tax'));
 
         var profit_percent = __read_number(tr_obj.find('input.variable_profit_percent'));
 
         //if purchase price not set
-        if (purchase_exc_tax == 0) {
+        if (purchase_inc_tax == 0) {
             profit_percent = 0;
         } else {
-            profit_percent = __get_rate(purchase_exc_tax, selling_price);
+            profit_percent = __get_rate(purchase_inc_tax, selling_price_inc_tax);
         }
 
         __write_number(tr_obj.find('input.variable_profit_percent'), profit_percent);
-
-        var selling_price_inc_tax = __add_percent(selling_price, tax_rate);
         __write_number(tr_obj.find('input.variable_dsp_inc_tax'), selling_price_inc_tax);
     });
     $(document).on('change', 'input.variable_dsp_inc_tax', function (e) {
         var tr_obj = $(this).closest('tr');
         var selling_price_inc_tax = __read_number($(this));
 
-        var tax_rate = $('select#tax')
-            .find(':selected')
-            .data('rate');
-        tax_rate = tax_rate == undefined ? 0 : tax_rate;
+        var tax_details = get_product_tax_details();
 
-        var selling_price = __get_principle(selling_price_inc_tax, tax_rate);
+        var selling_price = remove_product_tax(selling_price_inc_tax, tax_details);
         __write_number(tr_obj.find('input.variable_dsp'), selling_price);
 
-        var purchase_exc_tax = __read_number(tr_obj.find('input.variable_dpp'));
+        var purchase_inc_tax = __read_number(tr_obj.find('input.variable_dpp_inc_tax'));
         var profit_percent = __read_number(tr_obj.find('input.variable_profit_percent'));
         //if purchase price not set
-        if (purchase_exc_tax == 0) {
+        if (purchase_inc_tax == 0) {
             profit_percent = 0;
         } else {
-            profit_percent = __get_rate(purchase_exc_tax, selling_price);
+            profit_percent = __get_rate(purchase_inc_tax, selling_price_inc_tax);
         }
 
         __write_number(tr_obj.find('input.variable_profit_percent'), profit_percent);
@@ -532,10 +524,7 @@ $(document).ready(function () {
     //If tax rate is changed
     $(document).on('change', 'select#tax', function () {
         if ($('select#type').val() == 'variable') {
-            var tax_rate = $('select#tax')
-                .find(':selected')
-                .data('rate');
-            tax_rate = tax_rate == undefined ? 0 : tax_rate;
+            var tax_details = get_product_tax_details();
 
             $('table.variation_value_table > tbody').each(function () {
                 $(this)
@@ -544,14 +533,14 @@ $(document).ready(function () {
                         var purchase_exc_tax = __read_number($(this).find('input.variable_dpp'));
                         purchase_exc_tax = purchase_exc_tax == undefined ? 0 : purchase_exc_tax;
 
-                        var purchase_inc_tax = __add_percent(purchase_exc_tax, tax_rate);
+                        var purchase_inc_tax = add_product_tax(purchase_exc_tax, tax_details);
                         __write_number(
                             $(this).find('input.variable_dpp_inc_tax'),
                             purchase_inc_tax
                         );
 
                         var selling_price = __read_number($(this).find('input.variable_dsp'));
-                        var selling_price_inc_tax = __add_percent(selling_price, tax_rate);
+                        var selling_price_inc_tax = add_product_tax(selling_price, tax_details);
                         __write_number(
                             $(this).find('input.variable_dsp_inc_tax'),
                             selling_price_inc_tax

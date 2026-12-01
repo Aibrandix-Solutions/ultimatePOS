@@ -64,6 +64,9 @@ use Stripe\Charge;
 use Stripe\Stripe;
 use Yajra\DataTables\Facades\DataTables;
 use App\Events\SellCreatedOrModified;
+use App\ProductBatch;
+use App\PurchaseLine;
+use Illuminate\Support\Facades\Schema;
 
 class SellPosController extends Controller
 {
@@ -465,6 +468,17 @@ class SellPosController extends Controller
                     }
                 }
 
+                $batch_stock_error = $this->validatePosBatchLineStock($request, $input['products'], null);
+                if ($batch_stock_error !== null) {
+                    if (!$is_direct_sale) {
+                        return $batch_stock_error;
+                    }
+
+                    return redirect()
+                        ->action([\App\Http\Controllers\SellController::class, 'index'])
+                        ->with('status', $batch_stock_error);
+                }
+
                 //Check if subscribed or not, then check for users quota
                 if (!$this->moduleUtil->isSubscribed($business_id)) {
                     return $this->moduleUtil->expiredResponse();
@@ -653,6 +667,16 @@ class SellPosController extends Controller
 
                 // (enforced above by overriding apply-to-old-dues when installment plan is enabled)
 
+                // Auto-deduct from advance balance if received amount < total payable (registered customers only)
+                if (!$transaction->is_suspend && !$is_credit_sale && $input['status'] === 'final' && !empty($input['deduct_from_advance'])) {
+                    $sale_payment_lines = $this->injectAdvanceDeductionIfNeeded(
+                        $sale_payment_lines,
+                        (float) $transaction->final_total,
+                        $contact_id,
+                        $old_due_payment_lines
+                    );
+                }
+
                 if (!$transaction->is_suspend && !empty($sale_payment_lines) && !$is_credit_sale) {
                     $this->transactionUtil->createOrUpdatePaymentLines($transaction, $sale_payment_lines);
                 }
@@ -725,7 +749,9 @@ class SellPosController extends Controller
                             foreach ($payments_by_transaction as $paid_transaction_id => $paid_lines) {
                                 $paid_transaction = Transaction::find($paid_transaction_id);
                                 if (!empty($paid_transaction) && !empty($paid_lines)) {
-                                    $this->cashRegisterUtil->addSellPayments($paid_transaction, $paid_lines);
+                                    //Use 'sell_due' transaction_type for old due payments (not current invoice)
+                                    $register_transaction_type = ($paid_transaction_id == $transaction->id) ? null : 'sell_due';
+                                    $this->cashRegisterUtil->addSellPayments($paid_transaction, $paid_lines, $register_transaction_type);
                                 }
                             }
                         }
@@ -1057,6 +1083,9 @@ class SellPosController extends Controller
             $output['print_type'] = 'printer';
             $output['printer_config'] = $this->businessUtil->printerConfig($business_id, $location_details->printer_id);
             $output['data'] = $receipt_details;
+            // Keep HTML receipt as fallback when printer socket is unavailable.
+            $layout = !empty($receipt_details->design) ? 'sale_pos.receipts.' . $receipt_details->design : 'sale_pos.receipts.classic';
+            $output['html_content'] = view($layout, compact('receipt_details'))->render();
         } else {
             $layout = !empty($receipt_details->design) ? 'sale_pos.receipts.' . $receipt_details->design : 'sale_pos.receipts.classic';
 
@@ -1078,6 +1107,19 @@ class SellPosController extends Controller
     }
 
     /**
+     * Suspended POS sales may be edited/deleted without sell.update / sell.delete.
+     */
+    private function isSuspendedPosSale($transaction_id, $business_id)
+    {
+        return Transaction::where('business_id', $business_id)
+            ->where('type', 'sell')
+            ->where('id', $transaction_id)
+            ->where('is_suspend', 1)
+            ->where('status', 'draft')
+            ->exists();
+    }
+
+    /**
      * Show the form for editing the specified resource.
      *
      * @param  int  $id
@@ -1086,9 +1128,11 @@ class SellPosController extends Controller
     public function edit($id)
     {
         $business_id = request()->session()->get('user.business_id');
+        $is_suspended_pos_sale = $this->isSuspendedPosSale($id, $business_id);
 
         if (
-            !(auth()->user()->can('superadmin') || auth()->user()->can('sell.update')
+            !$is_suspended_pos_sale
+            && !(auth()->user()->can('superadmin') || auth()->user()->can('sell.update')
                 || auth()->user()->can('edit_pos_payment')
                 || ($this->moduleUtil->hasThePermissionInSubscription($business_id, 'repair_module') &&
                     auth()->user()->can('repair.update')))
@@ -1185,6 +1229,7 @@ class SellPosController extends Controller
                 'p.barcode_type',
                 'p.enable_sr_no',
                 'variations.id as variation_id',
+                'variations.default_purchase_price',
                 'units.short_name as unit',
                 'units.allow_decimal as unit_allow_decimal',
                 'u.short_name as second_unit',
@@ -1200,6 +1245,7 @@ class SellPosController extends Controller
                 'transaction_sell_lines.sell_line_note as sell_line_note',
                 'transaction_sell_lines.parent_sell_line_id',
                 'transaction_sell_lines.lot_no_line_id',
+                'transaction_sell_lines.batch_id',
                 'transaction_sell_lines.line_discount_type',
                 'transaction_sell_lines.line_discount_amount',
                 'transaction_sell_lines.res_service_staff_id',
@@ -1249,6 +1295,23 @@ class SellPosController extends Controller
                     }
 
                     $sell_details[$key]->formatted_qty_available = $this->productUtil->num_f($value->qty_available, false, null, true);
+
+                    if (!empty($value->batch_id) && Schema::hasTable('product_batches')
+                        && request()->session()->get('business.enable_batch_pricing')
+                        && !empty($value->enable_stock)
+                        && $value->product_type !== 'combo') {
+                        $sell_details[$key]->qty_available = ProductBatch::maxLineQuantity(
+                            (int) $value->batch_id,
+                            (float) $value->quantity_ordered
+                        );
+                        $value->qty_available = $sell_details[$key]->qty_available;
+                        $sell_details[$key]->formatted_qty_available = $this->productUtil->num_f(
+                            $sell_details[$key]->qty_available,
+                            false,
+                            null,
+                            true
+                        );
+                    }
 
                     if ($this->transactionUtil->isModuleEnabled('modifiers')) {
                         //Add modifier details to sel line details
@@ -1438,8 +1501,12 @@ class SellPosController extends Controller
      */
     public function update(Request $request, $id)
     {
+        $business_id = $request->session()->get('user.business_id');
+        $is_suspended_pos_sale = $this->isSuspendedPosSale($id, $business_id);
+
         if (
-            !auth()->user()->can('sell.update') && !auth()->user()->can('direct_sell.access') &&
+            !$is_suspended_pos_sale
+            && !auth()->user()->can('sell.update') && !auth()->user()->can('direct_sell.access') &&
             !auth()->user()->can('so.update') && !auth()->user()->can('edit_pos_payment')
         ) {
             abort(403, 'Unauthorized action.');
@@ -1622,7 +1689,8 @@ class SellPosController extends Controller
                     $input['additional_expense_key_4'] = $request->input('additional_expense_key_4');
                     $input['additional_expense_value_4'] = $request->input('additional_expense_value_4');
                 }
-                $only_payment = !$is_direct_sale && !auth()->user()->can('sell.update') && auth()->user()->can('edit_pos_payment');
+                $is_suspended_sale = $transaction_before->is_suspend == 1 && $transaction_before->status == 'draft';
+                $only_payment = !$is_direct_sale && !$is_suspended_sale && !auth()->user()->can('sell.update') && auth()->user()->can('edit_pos_payment');
 
                 //if edit pos not allowed and only edit payment allowed
                 if ($only_payment) {
@@ -1639,6 +1707,17 @@ class SellPosController extends Controller
                     $output = ['success' => 1, 'msg' => $msg, 'receipt' => $receipt];
 
                     return $output;
+                }
+
+                $batch_stock_error = $this->validatePosBatchLineStock($request, $input['products'], (int) $id);
+                if ($batch_stock_error !== null) {
+                    if (!$is_direct_sale) {
+                        return $batch_stock_error;
+                    }
+
+                    return redirect()
+                        ->action([\App\Http\Controllers\SellController::class, 'index'])
+                        ->with('status', $batch_stock_error);
                 }
 
                 //Begin transaction
@@ -1711,6 +1790,14 @@ class SellPosController extends Controller
                         $change_return['payment_id'] = $input['change_return_id'];
                     }
                     $input['payment'][] = $change_return;
+
+                    if (!empty($input['deduct_from_advance'])) {
+                        $input['payment'] = $this->injectAdvanceDeductionIfNeeded(
+                            $input['payment'],
+                            (float) $transaction->final_total,
+                            $contact_id
+                        );
+                    }
 
                     if (!$is_direct_sale || auth()->user()->can('sell.payments')) {
                         $this->transactionUtil->createOrUpdatePaymentLines($transaction, $input['payment']);
@@ -1909,6 +1996,16 @@ class SellPosController extends Controller
             $change_return['payment_id'] = $input['change_return_id'];
         }
         $input['payment'][] = $change_return;
+
+        // Auto-deduct from advance balance if received amount < total payable (registered customers only)
+        if (!empty($input['deduct_from_advance'])) {
+            $input['payment'] = $this->injectAdvanceDeductionIfNeeded(
+                $input['payment'],
+                (float) $transaction->final_total,
+                $transaction->contact_id
+            );
+        }
+
         $this->transactionUtil->createOrUpdatePaymentLines($transaction, $input['payment']);
         $this->cashRegisterUtil->updateSellPayments($transaction->status, $transaction, $input['payment']);
 
@@ -1933,7 +2030,13 @@ class SellPosController extends Controller
      */
     public function destroy($id)
     {
-        if (!auth()->user()->can('sell.delete') && !auth()->user()->can('direct_sell.delete') && !auth()->user()->can('so.delete')) {
+        $business_id = request()->session()->get('user.business_id');
+        $is_suspended_pos_sale = $this->isSuspendedPosSale($id, $business_id);
+
+        if (
+            !$is_suspended_pos_sale
+            && !auth()->user()->can('sell.delete') && !auth()->user()->can('direct_sell.delete') && !auth()->user()->can('so.delete')
+        ) {
             abort(403, 'Unauthorized action.');
         }
 
@@ -2047,6 +2150,28 @@ class SellPosController extends Controller
         $product->lot_numbers = $lot_numbers;
 
         $purchase_line_id = request()->get('purchase_line_id');
+        $batch_id = request()->get('batch_id');
+
+        if (!empty($so_line)) {
+            if (!empty($so_line->batch_id)) {
+                $batch_id = $so_line->batch_id;
+            }
+            if (!empty($so_line->lot_no_line_id)) {
+                $purchase_line_id = $so_line->lot_no_line_id;
+            }
+        }
+
+        if (empty($batch_id) && !empty($purchase_line_id) && Schema::hasTable('product_batches')) {
+            $pl_row = PurchaseLine::select(['batch_id', 'variation_id'])->find($purchase_line_id);
+            if (!empty($pl_row) && (int) $pl_row->variation_id === (int) $variation_id && !empty($pl_row->batch_id)) {
+                $batch_id = $pl_row->batch_id;
+            }
+        }
+
+        $product->batch_id = $batch_id;
+
+        // POS sell price follows the product list (variation default). Batch / purchase
+        // line records are used for stock tracking only, not to override list price.
 
         $price_group = request()->input('price_group');
         if (!empty($price_group)) {
@@ -2056,6 +2181,16 @@ class SellPosController extends Controller
                 $product->sell_price_inc_tax = $variation_group_prices['price_inc_tax'];
                 $product->default_sell_price = $variation_group_prices['price_exc_tax'];
             }
+        }
+
+        // Batch bucket: cap displayed / max sellable qty to remaining stock in this batch (not total variation stock).
+        if ($check_qty
+            && !empty($product->enable_stock)
+            && request()->session()->get('business.enable_batch_pricing')
+            && !empty($batch_id)
+            && Schema::hasTable('product_batches')) {
+            $product->qty_available = ProductBatch::remainingStock((int) $batch_id);
+            $product->formatted_qty_available = $this->productUtil->num_f($product->qty_available, false, null, true);
         }
 
         $warranties = $this->__getwarranties();
@@ -2103,6 +2238,59 @@ class SellPosController extends Controller
         }
 
         return $output;
+    }
+
+    /**
+     * Enforce per-batch stock caps on POS lines when overselling is disabled.
+     *
+     * @param  int|null  $transactionIdForEdit  When editing, sell lines must belong to this transaction.
+     * @return array|null
+     */
+    private function validatePosBatchLineStock(Request $request, array $products, ?int $transactionIdForEdit = null): ?array
+    {
+        $pos_settings = !empty($request->session()->get('business.pos_settings'))
+            ? (json_decode($request->session()->get('business.pos_settings'), true) ?? [])
+            : [];
+        if (!empty($pos_settings['allow_overselling'])) {
+            return null;
+        }
+        if (!$request->session()->get('business.enable_batch_pricing') || !Schema::hasTable('product_batches')) {
+            return null;
+        }
+
+        foreach ($products as $product_line) {
+            if (empty($product_line['enable_stock']) || empty($product_line['batch_id'])) {
+                continue;
+            }
+
+            $batch_id = (int) $product_line['batch_id'];
+            $qty = $this->productUtil->num_uf($product_line['quantity'] ?? 0);
+            if (!empty($product_line['base_unit_multiplier'])) {
+                $qty *= (float) $product_line['base_unit_multiplier'];
+            }
+
+            $already_on_line = 0.0;
+            if (!empty($product_line['transaction_sell_lines_id']) && !empty($transactionIdForEdit)) {
+                $sl = TransactionSellLine::where('transaction_id', $transactionIdForEdit)
+                    ->where('id', (int) $product_line['transaction_sell_lines_id'])
+                    ->first(['quantity', 'batch_id']);
+                if (!empty($sl) && (int) $sl->batch_id === $batch_id) {
+                    $already_on_line = (float) $sl->quantity;
+                }
+            }
+
+            $max = ProductBatch::maxLineQuantity($batch_id, $already_on_line);
+            if ($qty > $max + 0.0001) {
+                $max_fmt = $this->productUtil->num_f($max, false, null, true);
+
+                return [
+                    'success' => 0,
+                    'msg' => __('lang_v1.batch_quantity_not_available', ['max' => $max_fmt]),
+                ];
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -2185,6 +2373,128 @@ class SellPosController extends Controller
         }
 
         return $output;
+    }
+
+    /**
+     * Returns available purchase batches for the given variation at a location,
+     * filtered to batches with remaining stock. Powers the POS batch-select popup.
+     *
+     * @return \Illuminate\Http\JsonResponse
+     */
+    public function getBatches(Request $request)
+    {
+        if (!$request->ajax()) {
+            return response()->json(['success' => false]);
+        }
+
+        $business_id = $request->session()->get('user.business_id');
+        $variation_id = $request->input('variation_id');
+        $location_id = $request->input('location_id');
+
+        if (empty($variation_id) || empty($location_id)) {
+            return response()->json(['success' => false, 'batches' => []]);
+        }
+
+        $variation = Variation::where('id', $variation_id)->first(['product_id', 'sell_price_inc_tax', 'min_sell_price_inc_tax', 'profit_percent', 'default_purchase_price', 'dpp_inc_tax']);
+        $variation_sell_inc_tax = $variation ? (float) $variation->sell_price_inc_tax : null;
+
+        $batches = collect();
+
+        if (Schema::hasTable('product_batches')) {
+            $pb_batches = ProductBatch::where('business_id', $business_id)
+                ->where('variation_id', $variation_id)
+                ->where('location_id', $location_id)
+                ->orderBy('id')
+                ->get()
+                ->map(function ($pb) use ($variation_sell_inc_tax) {
+                    $remaining = ProductBatch::remainingStock((int) $pb->id);
+
+                    return [
+                        'id' => $pb->id,
+                        'batch_number' => $pb->batch_label,
+                        'batch_label' => $pb->batch_label,
+                        'batch_selling_price_inc_tax' => $variation_sell_inc_tax,
+                        'display_sell_price_inc_tax' => $variation_sell_inc_tax,
+                        'remaining' => $remaining,
+                        'lot_number' => null,
+                        'transaction_date' => null,
+                    ];
+                })
+                ->filter(function ($b) {
+                    return $b['remaining'] > 0;
+                });
+            
+            $batches = $batches->concat($pb_batches);
+
+            // Also check for legacy stock (where batch_id is null)
+            $legacy_stock_query = PurchaseLine::join('transactions as t', 't.id', '=', 'purchase_lines.transaction_id')
+                ->where('purchase_lines.variation_id', $variation_id)
+                ->where('t.location_id', $location_id)
+                ->whereIn('t.type', ['purchase', 'opening_stock', 'purchase_transfer'])
+                ->where('t.status', 'received')
+                ->whereNull('purchase_lines.batch_id');
+
+            $legacy_qty = (clone $legacy_stock_query)
+                ->selectRaw('SUM(purchase_lines.quantity - (purchase_lines.quantity_sold + purchase_lines.quantity_adjusted + purchase_lines.quantity_returned + purchase_lines.mfg_quantity_used)) as remaining')
+                ->value('remaining');
+
+            if ($legacy_qty > 0) {
+                // Self-healing: ensure Batch 1 exists for legacy stock; price follows product list.
+                $b1 = ProductBatch::firstOrCreateBatchOne(
+                    (int)$business_id,
+                    (int)$variation->product_id,
+                    (int)$variation_id,
+                    (int)$location_id,
+                    $variation_sell_inc_tax,
+                    $variation->profit_percent
+                );
+
+                if ($b1->sell_price_inc_tax != $variation_sell_inc_tax) {
+                    $b1->sell_price_inc_tax = $variation_sell_inc_tax;
+                    $b1->sell_price_exc_tax = $variation->default_sell_price ?? null;
+                    $b1->save();
+                }
+
+                $batches->prepend([
+                    'id' => $b1->id,
+                    'batch_number' => 'Batch 1',
+                    'batch_label' => 'Batch 1',
+                    'batch_selling_price_inc_tax' => $variation_sell_inc_tax,
+                    'display_sell_price_inc_tax' => $variation_sell_inc_tax,
+                    'remaining' => (float) $legacy_qty,
+                    'lot_number' => null,
+                    'transaction_date' => null,
+                ]);
+            }
+            
+            $batches = $batches->values();
+        } else {
+            $batches = PurchaseLine::availableBatches($variation_id, $location_id, $business_id)
+                ->map(function ($b) use ($variation_sell_inc_tax) {
+                    $qty_used = (float) ($b->quantity_sold + $b->quantity_adjusted + $b->quantity_returned + $b->mfg_quantity_used);
+                    $remaining = (float) $b->quantity - $qty_used;
+                    
+                    return [
+                        'id' => $b->id,
+                        'batch_number' => $b->batch_number,
+                        'batch_label' => $b->batch_number,
+                        'batch_selling_price_inc_tax' => $variation_sell_inc_tax,
+                        'display_sell_price_inc_tax' => $variation_sell_inc_tax,
+                        'remaining' => $remaining,
+                        'lot_number' => $b->lot_number,
+                        'transaction_date' => $b->transaction_date,
+                    ];
+                })
+                ->filter(function ($b) {
+                    return $b['remaining'] > 0;
+                })
+                ->values();
+        }
+
+        return response()->json([
+            'success' => true,
+            'batches' => $batches,
+        ]);
     }
 
     /**
@@ -3658,5 +3968,77 @@ class SellPosController extends Controller
             return $output;
 
         }
+    }
+
+    /**
+     * Auto-inject an advance payment line when the received amount is less than the total payable.
+     * Only applies to registered (non-walk-in) customers with a positive advance balance.
+     *
+     * @param  array  $payment_lines  Current payment lines (may include change_return)
+     * @param  float  $final_total    The transaction final total
+     * @param  int|null $contact_id  The customer contact ID
+     * @return array  Payment lines, possibly with an extra advance line appended
+     */
+    private function injectAdvanceDeductionIfNeeded(array $payment_lines, float $final_total, $contact_id, array $old_due_payment_lines = []): array
+    {
+        // Must have a specific registered customer
+        if (empty($contact_id)) {
+            return $payment_lines;
+        }
+
+        $contact = \App\Contact::find($contact_id);
+        if (empty($contact)) {
+            return $payment_lines;
+        }
+
+        // Skip walk-in / default customers
+        if (!empty($contact->is_default)) {
+            return $payment_lines;
+        }
+
+        $advance_balance = (float) $contact->balance;
+        if ($advance_balance <= 0) {
+            return $payment_lines;
+        }
+
+        // Sum what has already been received (exclude change_return and any existing advance lines)
+        $total_received = 0.0;
+        foreach ($payment_lines as $line) {
+            if (!empty($line['is_return'])) {
+                continue; // skip change_return
+            }
+            if (!empty($line['method']) && $line['method'] === 'advance') {
+                continue; // skip any manually entered advance lines
+            }
+            $total_received += (float) ($line['amount'] ?? 0);
+        }
+
+        // Also sum what is being applied to old dues in the same request to avoid false shortfall
+        foreach ($old_due_payment_lines as $line) {
+            if (!empty($line['is_return'])) {
+                continue; 
+            }
+            if (!empty($line['method']) && $line['method'] === 'advance') {
+                continue;
+            }
+            $total_received += (float) ($line['amount'] ?? 0);
+        }
+
+        $shortfall = $final_total - $total_received;
+        if ($shortfall <= 0) {
+            return $payment_lines;
+        }
+
+        // Cap deduction at available advance balance
+        $advance_to_use = min($shortfall, $advance_balance);
+
+        $payment_lines[] = [
+            'method'    => 'advance',
+            'amount'    => $advance_to_use,
+            'note'      => 'Auto-deducted from advance balance',
+            'is_return' => 0,
+        ];
+
+        return $payment_lines;
     }
 }

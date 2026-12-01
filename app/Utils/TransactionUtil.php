@@ -26,6 +26,7 @@ use App\TransactionSellLinesPurchaseLines;
 use App\Variation;
 use App\VariationLocationDetails;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use App\CashRegister;
 
@@ -404,6 +405,10 @@ class TransactionUtil extends Util
 
                 if (!empty($product['lot_no_line_id'])) {
                     $line['lot_no_line_id'] = $product['lot_no_line_id'];
+                }
+
+                if (!empty($product['batch_id'])) {
+                    $line['batch_id'] = $product['batch_id'];
                 }
 
                 //Check if restaurant module is enabled then add more data related to that.
@@ -1475,7 +1480,7 @@ class TransactionUtil extends Util
 
         $output['hide_price'] = !empty($il->common_settings['hide_price']) ? true : false;
 
-        if (!empty($il->common_settings['show_due_date']) && $transaction->payment_status != 'paid') {
+        if (!empty($il->common_settings['show_due_date']) && $transaction->payment_status != 'paid' && !$output['is_walk_in_customer']) {
             $output['due_date_label'] = !empty($il->common_settings['due_date_label']) ? $il->common_settings['due_date_label'] : '';
             $due_date = $transaction->due_date;
             if (!empty($due_date)) {
@@ -1491,7 +1496,7 @@ class TransactionUtil extends Util
         $output['receipt_due_date_label'] = '';
         $output['receipt_due_date'] = '';
         $transaction_due_date = $transaction->due_date;
-        if (!empty($transaction_due_date)) {
+        if (!empty($transaction_due_date) && $transaction->payment_status != 'paid' && !$output['is_walk_in_customer']) {
             $output['receipt_due_date_label'] = !empty($output['due_date_label']) ? $output['due_date_label'] : __('lang_v1.due_date') . ':';
             if (blank($il->date_time_format)) {
                 $output['receipt_due_date'] = $this->format_date($transaction_due_date->toDateTimeString(), false, $business_details);
@@ -1511,7 +1516,7 @@ class TransactionUtil extends Util
         $installment_plan = \App\InstallmentPlan::with(['lines' => function ($query) {
             $query->orderBy('sequence', 'asc');
         }])->where('transaction_id', $transaction->id)->first();
-        if (!empty($installment_plan) && !empty($installment_plan->lines)) {
+        if (!empty($installment_plan) && !empty($installment_plan->lines) && !$output['is_walk_in_customer']) {
             $output['installment_due_dates_label'] = __('lang_v1.installment_plan') . ' ' . __('lang_v1.due_date') . ':';
             foreach ($installment_plan->lines as $plan_line) {
                 $line_due_date = '';
@@ -3684,6 +3689,23 @@ class TransactionUtil extends Util
 
         $due_transactions = $due_transactions->orderBy('transaction_date', 'asc')->get();
 
+        // Cap old-due allocation by the customer's NET overall due (which
+        // accounts for sell returns / advance balance). Without this cap, a
+        // customer with returned-product credit could see their full payment
+        // applied to old invoices' raw due, leaving the current invoice
+        // unpaid and inflating "old due collection".
+        $customer_net_due = (float) $this->getContactDue($contact_id, $business_id);
+        // Subtract the current invoice's final_total (it's a NEW sell that's
+        // counted in the contact's total invoice when getContactDue runs after
+        // the current_transaction has been saved). We only want PRIOR net due.
+        if (!empty($current_transaction)) {
+            $current_total_paid_for_due = $this->getTotalPaid($current_transaction->id);
+            $current_invoice_open = (float) $current_transaction->final_total - $current_total_paid_for_due;
+            $customer_net_due -= $current_invoice_open;
+        }
+        $customer_net_due = max(0, $customer_net_due);
+        $old_due_allocated_total = 0;
+
         if ($due_transactions->isEmpty()) {
             //No old dues to apply against. Apply to current transaction if provided.
             if (!empty($current_transaction)) {
@@ -3739,9 +3761,22 @@ class TransactionUtil extends Util
         }
 
         foreach ($due_transactions as $transaction) {
+            // Stop allocating to old dues once we've covered the customer's
+            // NET due (sell returns/credits already reduced what they owe).
+            if ($old_due_allocated_total >= $customer_net_due) {
+                break;
+            }
+
             $total_paid = $this->getTotalPaid($transaction->id);
             $due = $transaction->final_total - $total_paid;
 
+            if ($due <= 0) {
+                continue;
+            }
+
+            // Cap this transaction's allocation by the remaining net-due budget.
+            $remaining_net_due_budget = $customer_net_due - $old_due_allocated_total;
+            $due = min($due, $remaining_net_due_budget);
             if ($due <= 0) {
                 continue;
             }
@@ -3784,6 +3819,7 @@ class TransactionUtil extends Util
                 $payments_by_transaction[$transaction->id][] = $payment_for_tx;
 
                 $due -= $alloc;
+                $old_due_allocated_total += $alloc;
                 $normalized_payment_lines[$idx]['_remaining'] = $normalized_payment_lines[$idx]['_remaining'] - $alloc;
             }
 
@@ -3923,6 +3959,8 @@ class TransactionUtil extends Util
             //If lot number present consider only lot number purchase line
             if (!empty($line->lot_no_line_id)) {
                 $query->where('PL.id', $line->lot_no_line_id);
+            } elseif (!empty($line->batch_id) && Schema::hasColumn('purchase_lines', 'batch_id')) {
+                $query->where('PL.batch_id', $line->batch_id);
             }
 
             //Sort according to LIFO or FIFO
@@ -3942,9 +3980,14 @@ class TransactionUtil extends Util
                 'transactions.invoice_no'
             )->get();
 
-            // Sometimes stale/invalid lot_no_line_id can be submitted from POS rows.
-            // Retry allocation without lot restriction before raising mismatch.
-            if ($rows->isEmpty() && !empty($line->lot_no_line_id) && empty($purchase_line_id)) {
+            // Sometimes stale/invalid lot_no_line_id / batch_id can be submitted from POS rows.
+            // Retry allocation without lot/batch restriction before raising mismatch.
+            // With batch-based pricing enabled, never fall back to FIFO: the cashier picked a specific bucket.
+            $__biz = request()->session()->get('business', []);
+            $batch_pricing_strict = !empty($__biz['enable_batch_pricing']);
+            $picked_lot_or_batch = !empty($line->lot_no_line_id)
+                || (!empty($line->batch_id) && Schema::hasColumn('purchase_lines', 'batch_id'));
+            if ($rows->isEmpty() && $picked_lot_or_batch && empty($purchase_line_id) && !$batch_pricing_strict) {
                 $fallback_query = clone $base_query;
                 if ($business['accounting_method'] == 'lifo') {
                     $fallback_query = $fallback_query->orderBy('transaction_date', 'desc');
@@ -5100,6 +5143,9 @@ class TransactionUtil extends Util
             if (isset($sell_line_data['lot_no_line_id'])) {
                 unset($sell_line_data['lot_no_line_id']);
             }
+            if (isset($sell_line_data['batch_id'])) {
+                unset($sell_line_data['batch_id']);
+            }
             if (isset($sell_line_data['woocommerce_line_items_id'])) {
                 unset($sell_line_data['woocommerce_line_items_id']);
             }
@@ -5115,6 +5161,8 @@ class TransactionUtil extends Util
      * Retrieves and sum total amount paid for a transaction
      *
      * @param  int  $transaction_id
+     * @return float
+     */
     public function getTotalAmountPaid($transaction_id)
     {
         $paid = TransactionPayment::where('transaction_id', $transaction_id)
@@ -6083,6 +6131,22 @@ class TransactionUtil extends Util
                 $note .= '<small>(' . __('lang_v1.change_return') . ')</small>';
             }
 
+            // If payment_type exists, it should determine the ledger side.
+            // Fallback to legacy rules for old records where payment_type may be empty.
+            $debit = $payment->payment_type == 'debit' ||
+                (empty($payment->payment_type) && (
+                    in_array($payment->transaction_type, ['purchase', 'sell_return']) ||
+                    ($payment->is_advance == 1 && $contact->type == 'supplier') ||
+                    (in_array($payment->transaction_type, ['sell', 'purchase_return', 'opening_balance']) && $payment->is_return == 1)
+                ));
+
+            $credit = $payment->payment_type == 'credit' ||
+                (empty($payment->payment_type) && (
+                    (in_array($payment->transaction_type, ['sell', 'purchase_return', 'opening_balance']) ||
+                    ($payment->is_advance == 1 && in_array($contact->type, ['customer', 'both']))) &&
+                    $payment->is_return == 0
+                ));
+
             $ledger[] = [
                 'date' => $payment->paid_on,
                 'ref_no' => $payment->payment_ref_no,
@@ -6092,8 +6156,8 @@ class TransactionUtil extends Util
                 'total' => '',
                 'payment_method' => !empty($paymentTypes[$payment->method]) ? $paymentTypes[$payment->method] : '',
                 'payment_method_key' => $payment->method,
-                'debit' => in_array($payment->transaction_type, ['purchase', 'sell_return']) || ($payment->is_advance == 1 && $contact->type == 'supplier') || (in_array($payment->transaction_type, ['sell', 'purchase_return', 'opening_balance']) && $payment->is_return == 1) || $payment->payment_type == 'debit' ? $payment->amount : '',
-                'credit' => (in_array($payment->transaction_type, ['sell', 'purchase_return', 'opening_balance']) || ($payment->is_advance == 1 && in_array($contact->type, ['customer', 'both']))) && $payment->is_return == 0 || $payment->payment_type == 'credit' ? $payment->amount : '',
+                'debit' => $debit ? $payment->amount : '',
+                'credit' => $credit ? $payment->amount : '',
                 'others' => $note,
             ];
         }
@@ -6624,8 +6688,13 @@ class TransactionUtil extends Util
         $transaction_data['total_before_tax'] = $transaction_data['final_total'];
         if (!empty($transaction_data['tax_id'])) {
             $tax_details = TaxRate::find($transaction_data['tax_id']);
-            $transaction_data['total_before_tax'] = $this->calc_percentage_base($transaction_data['final_total'], $tax_details->amount);
-            $transaction_data['tax_amount'] = $transaction_data['final_total'] - $transaction_data['total_before_tax'];
+            if (($tax_details->calculation_type ?? 'percentage') == 'fixed') {
+                $transaction_data['tax_amount'] = min($tax_details->amount, $transaction_data['final_total']);
+                $transaction_data['total_before_tax'] = $transaction_data['final_total'] - $transaction_data['tax_amount'];
+            } else {
+                $transaction_data['total_before_tax'] = $this->calc_percentage_base($transaction_data['final_total'], $tax_details->amount);
+                $transaction_data['tax_amount'] = $transaction_data['final_total'] - $transaction_data['total_before_tax'];
+            }
         }
 
         if ($request->has('is_recurring')) {
@@ -6705,8 +6774,13 @@ class TransactionUtil extends Util
         if (!empty($tax_id)) {
             $transaction_data['tax_id'] = $tax_id;
             $tax_details = TaxRate::find($tax_id);
-            $transaction_data['total_before_tax'] = $this->calc_percentage_base($final_total, $tax_details->amount);
-            $transaction_data['tax_amount'] = $final_total - $transaction_data['total_before_tax'];
+            if (($tax_details->calculation_type ?? 'percentage') == 'fixed') {
+                $transaction_data['tax_amount'] = min($tax_details->amount, $final_total);
+                $transaction_data['total_before_tax'] = $final_total - $transaction_data['tax_amount'];
+            } else {
+                $transaction_data['total_before_tax'] = $this->calc_percentage_base($final_total, $tax_details->amount);
+                $transaction_data['tax_amount'] = $final_total - $transaction_data['total_before_tax'];
+            }
         } else {
             $transaction_data['tax_id'] = null;
             $transaction_data['tax_amount'] = 0;
@@ -6871,8 +6945,8 @@ class TransactionUtil extends Util
         if (!$is_reverse) {
             $excess_amount = $this->payAtOnce($parent_payment, $due_payment_type);
         }
-        //Update excess amount
-        if (!empty($excess_amount)) {
+        //Update excess amount (skip when offsetting return credit against sale due)
+        if (!empty($excess_amount) && !$request->boolean('suppress_excess_advance')) {
             $this->updateContactBalance($contact, $excess_amount);
         }
 

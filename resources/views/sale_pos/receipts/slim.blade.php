@@ -737,7 +737,7 @@ body {
 }
 @media print {
 	* {
-    	font-size: 12px;
+	    	font-size: 15px;
     	font-family: 'Times New Roman';
     	word-break: break-all;
 	}
@@ -745,17 +745,17 @@ body {
 		font-size: 8px !important;
 	}
 	
-.headings{
-	font-size: 16px;
-	font-weight: 700;
-	text-transform: uppercase;
-	white-space: nowrap;
-}
+	.headings{
+		font-size: 16px;
+		font-weight: 700;
+		text-transform: uppercase;
+		white-space: nowrap;
+	}
 
-.sub-headings{
-	font-size: 15px !important;
-	font-weight: 700 !important;
-}
+	.sub-headings{
+		font-size: 15px !important;
+		font-weight: 700 !important;
+	}
 
 .border-top{
     border-top: 1px solid #242424;

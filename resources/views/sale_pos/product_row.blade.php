@@ -13,7 +13,101 @@
 	@endif
 @endforeach
 
-<tr class="product_row modern-table-row" data-row_index="{{$row_count}}" @if(!empty($so_line)) data-so_id="{{$so_line->transaction_id}}" @endif style="background: linear-gradient(135deg, #ffffff 0%, #f8fafc 100%); border-radius: 12px; margin: 6px 0; box-shadow: 0 4px 12px rgba(22,17,96,0.08), 0 2px 4px rgba(22,17,96,0.04); transition: all 0.4s cubic-bezier(0.4, 0, 0.2, 1); border: 1px solid rgba(22,17,96,0.06); position: relative; overflow: hidden;">
+@php
+	$hide_tax = 'hide';
+	if(session()->get('business.enable_inline_tax') == 1){
+		$hide_tax = '';
+	}
+	
+	$tax_id = $product->tax_id;
+	$item_tax = !empty($product->item_tax) ? $product->item_tax : 0;
+	$unit_price_inc_tax = $product->sell_price_inc_tax;
+
+	if($hide_tax == 'hide'){
+		$tax_id = null;
+		$unit_price_inc_tax = $product->default_sell_price;
+	}
+
+	if(!empty($so_line) && $action !== 'edit') {
+		$tax_id = $so_line->tax_id;
+		$item_tax = $so_line->item_tax;
+		$unit_price_inc_tax = $so_line->unit_price_inc_tax;
+	}
+
+	$discount_type = !empty($product->line_discount_type) ? $product->line_discount_type : 'fixed';
+	$discount_amount = !empty($product->line_discount_amount) ? $product->line_discount_amount : 0;
+	
+	if(!empty($discount)) {
+		$discount_type = $discount->discount_type;
+		$discount_amount = $discount->discount_amount;
+	}
+
+	if(!empty($so_line) && $action !== 'edit') {
+		$discount_type = $so_line->line_discount_type;
+		$discount_amount = $so_line->line_discount_amount;
+	}
+
+	$sell_line_note = '';
+	if(!empty($product->sell_line_note)){
+		$sell_line_note = $product->sell_line_note;
+	}
+	if(!empty($so_line)){
+		$sell_line_note = $so_line->sell_line_note;
+	}
+
+	if($discount_type == 'fixed') {
+		$discount_amount = $discount_amount * $multiplier;
+	}
+
+	// Calculate discounted unit price for initial subtotal display
+	$discounted_unit_price_inc_tax = $unit_price_inc_tax;
+	
+	// Get base price without tax
+	$tax_rate = 0;
+	$tax_type = 'percentage';
+	if(!empty($tax_id) && isset($tax_dropdown['tax_rates'][$tax_id])) {
+		$tax_attributes = $tax_dropdown['attributes'][$tax_id] ?? [];
+		$tax_rate = $tax_attributes['data-rate'] ?? 0;
+		$tax_type = $tax_attributes['data-type'] ?? 'percentage';
+	}
+	
+	// Calculate base price before discount
+	if(!empty($action) && $action === 'edit') {
+		$base_price = !empty($product->unit_price_before_discount) ? $product->unit_price_before_discount : $product->default_sell_price;
+	} else {
+		$base_price = $unit_price_inc_tax;
+		if($tax_type == 'fixed') {
+			$base_price = $unit_price_inc_tax - $tax_rate;
+		} elseif($tax_rate > 0) {
+			$base_price = $unit_price_inc_tax / (1 + ($tax_rate / 100));
+		}
+	}
+
+	// Apply discount to base price
+	$discounted_base_price = $base_price;
+	if($discount_amount > 0) {
+		if($discount_type == 'fixed') {
+			$discounted_base_price = $base_price - $discount_amount;
+		} else {
+			// percentage discount
+			$discounted_base_price = $base_price - ($base_price * ($discount_amount / 100));
+		}
+	}
+	
+	// Add tax back to get discounted price inc tax
+	if($tax_type == 'fixed') {
+		$discounted_unit_price_inc_tax = $discounted_base_price + $tax_rate;
+		$base_price_inc_tax = $base_price + $tax_rate;
+	} elseif($tax_rate > 0) {
+		$discounted_unit_price_inc_tax = $discounted_base_price * (1 + ($tax_rate / 100));
+		$base_price_inc_tax = $base_price * (1 + ($tax_rate / 100));
+	} else {
+		$discounted_unit_price_inc_tax = $discounted_base_price;
+		$base_price_inc_tax = $base_price;
+	}
+@endphp
+
+<tr class="product_row modern-table-row" data-row_index="{{$row_count}}" @if(!empty($so_line)) data-so_id="{{$so_line->transaction_id}}" @endif data-modal-base-unit-price="{{ number_format($base_price, 4, '.', '') }}" style="background: linear-gradient(135deg, #ffffff 0%, #f8fafc 100%); border-radius: 12px; margin: 6px 0; box-shadow: 0 4px 12px rgba(22,17,96,0.08), 0 2px 4px rgba(22,17,96,0.04); transition: all 0.4s cubic-bezier(0.4, 0, 0.2, 1); border: 1px solid rgba(22,17,96,0.06); position: relative; overflow: hidden;">
 	@if(!empty($is_serial_no))
 		<td class="serial_no" ></td>
 	@endif
@@ -56,14 +150,17 @@
 			</div>
 		@endif
 
-		@can('view_purchase_price')
+		@php
+			$show_eye = auth()->user()->can('view_purchase_price') || !empty($product->product_description);
+		@endphp
+		@if($show_eye)
 			<button type="button"
 				class="btn btn-xs btn-default toggle-cost-profit"
-				title="@lang('lang_v1.view_purchase_price') / @lang('lang_v1.gross_profit')"
+				title="@if(auth()->user()->can('view_purchase_price')) @lang('lang_v1.view_purchase_price') / @lang('lang_v1.gross_profit') @endif @if(!empty($product->product_description)) @lang('lang_v1.product_description') @endif"
 				style="margin-left: 6px; border-radius: 8px; border: 1px solid rgba(22,17,96,0.15); background: linear-gradient(135deg, #ffffff 0%, #f8fafc 100%); color: #161160; padding: 2px 8px; font-weight: 600;">
 				<i class="fa fa-eye"></i>
 			</button>
-		@endcan
+		@endif
 		@if(empty($pos_settings['hide_selected_product_image']))
 			<img onerror="this.onerror=null;this.src='{{ asset('/img/default.png') }}';" src="{{$product_image_url}}" alt="product-img" loading="lazy" style="height: 40px; display: inline; margin-left: 6px; border: 2px solid rgba(22,17,96,0.1); border-radius: 8px; margin-top: 2px; width: 40px; object-fit: cover; box-shadow: 0 2px 6px rgba(22,17,96,0.08); transition: all 0.3s ease; cursor: pointer;">
 		@endif
@@ -75,58 +172,13 @@
 			name="products[{{$row_count}}][product_type]" 
 			value="{{$product->product_type}}">
 
-		@php
-			$hide_tax = 'hide';
-	        if(session()->get('business.enable_inline_tax') == 1){
-	            $hide_tax = '';
-	        }
-	        
-			$tax_id = $product->tax_id;
-			$item_tax = !empty($product->item_tax) ? $product->item_tax : 0;
-			$unit_price_inc_tax = $product->sell_price_inc_tax;
-
-			if($hide_tax == 'hide'){
-				$tax_id = null;
-				$unit_price_inc_tax = $product->default_sell_price;
-			}
-
-			if(!empty($so_line) && $action !== 'edit') {
-				$tax_id = $so_line->tax_id;
-				$item_tax = $so_line->item_tax;
-				$unit_price_inc_tax = $so_line->unit_price_inc_tax;
-			}
-
-			$discount_type = !empty($product->line_discount_type) ? $product->line_discount_type : 'fixed';
-			$discount_amount = !empty($product->line_discount_amount) ? $product->line_discount_amount : 0;
-			
-			if(!empty($discount)) {
-				$discount_type = $discount->discount_type;
-				$discount_amount = $discount->discount_amount;
-			}
-
-			if(!empty($so_line) && $action !== 'edit') {
-				$discount_type = $so_line->line_discount_type;
-				$discount_amount = $so_line->line_discount_amount;
-			}
-
-  			$sell_line_note = '';
-  			if(!empty($product->sell_line_note)){
-  				$sell_line_note = $product->sell_line_note;
-  			}
-			  if(!empty($so_line)){
-  				$sell_line_note = $so_line->sell_line_note;
-  			}
-  		@endphp
+		{{-- Variables calculated at the top --}}
 
 		@if(!empty($discount))
 			{!! Form::hidden("products[$row_count][discount_id]", $discount->id) !!}
 		@endif
 
-		@php
-			if($discount_type == 'fixed') {
-				$discount_amount = $discount_amount * $multiplier;
-			}
-		@endphp
+		{{-- Discount calculations handled at the top --}}
 		<small class="text-muted p-1" style="background: linear-gradient(135deg, #f1f5f9 0%, #e2e8f0 100%); padding: 3px 6px !important; border-radius: 6px; font-size: 11px; font-weight: 500; color: #64748b; border: 1px solid rgba(22,17,96,0.08); display: inline-block; margin-top: 2px;">
 			@if($product->enable_stock)
 			<i class="fa fa-cube" style="margin-right: 4px; color: #161160;"></i>{{ @num_format($product->qty_available) }} {{$product->unit}} @lang('lang_v1.in_stock')
@@ -140,13 +192,13 @@
 			<textarea name="products[{{$row_count}}][sell_line_note]" class="tw-hidden" rows="1" style="display:none;">{{$sell_line_note}}</textarea>
 		@endif
 
-		@can('view_purchase_price')
-			@php
-				// Default purchase price is stored per variation; keep the base-unit value and apply multiplier in JS
-				$base_purchase_price = !empty($product->default_purchase_price) ? ($product->default_purchase_price / $multiplier) : 0;
-			@endphp
+		@php
+			$base_purchase_price = (!empty($product->default_purchase_price)) ? ($product->default_purchase_price / $multiplier) : 0;
+		@endphp
+		@if($show_eye)
 			<input type="hidden" class="pos_purchase_price_base" value="{{ @num_format($base_purchase_price) }}">
 			<div class="pos_cost_profit_panel" style="display:none; margin-top: 8px; padding: 8px 10px; border-radius: 10px; border: 1px dashed rgba(22,17,96,0.20); background: rgba(22,17,96,0.03); max-width: 420px;">
+				@can('view_purchase_price')
 				<small class="text-muted" style="display:block; margin-bottom: 4px;">
 					<strong>@lang('product.default_purchase_price')</strong>
 					<span class="pos_unit_cost display_currency" data-currency_symbol="true">0</span>
@@ -157,8 +209,17 @@
 					<strong>@lang('sale.subtotal')</strong>
 					<span class="pos_total_profit display_currency" data-currency_symbol="true">0</span>
 				</small>
+				@endcan
+				@if(!empty($product->product_description))
+				@can('view_purchase_price')
+					<hr style="margin: 4px 0; border-top: 1px solid rgba(22,17,96,0.1);">
+				@endcan
+				<div style="font-size: 13px; color: #475569; margin-top: 4px;">
+					{!! $product->product_description !!}
+				</div>
+				@endif
 			</div>
-		@endcan
+		@endif
 
 		<!-- Description modal end -->
 		@if(in_array('modifiers' , $enabled_modules))
@@ -191,6 +252,33 @@
 			$max_qty_msg = __('validation.custom-messages.quantity_not_available', ['qty'=> $formatted_max_quantity, 'unit' => $product->unit  ]);
 		@endphp
 
+		@php
+			$row_batch_id = (!empty($product->batch_id) && session()->get('business.enable_batch_pricing'))
+				? (int) $product->batch_id : null;
+			$batch_purchase_line_id = (session()->get('business.enable_batch_pricing') && !empty($purchase_line_id))
+				? (int) $purchase_line_id : null;
+			$show_lot_expiry_dropdown = (session()->get('business.enable_lot_number') == 1 || session()->get('business.enable_product_expiry') == 1)
+				&& !empty($product->lot_numbers)
+				&& empty($is_sales_order);
+			$purchase_line_in_lot_list = false;
+			if ($show_lot_expiry_dropdown && $batch_purchase_line_id) {
+				foreach ($product->lot_numbers as $__ln) {
+					if ((int) $__ln->purchase_line_id === $batch_purchase_line_id) {
+						$purchase_line_in_lot_list = true;
+						break;
+					}
+				}
+			}
+			// mapPurchaseSell: lot_no_line_id and/or batch_id pin stock to a bucket. Hidden lot is only for legacy purchase_line_id mapping.
+			$need_hidden_lot_for_batch_map = !empty($batch_purchase_line_id) && empty($row_batch_id) && empty($is_sales_order)
+				&& (!$show_lot_expiry_dropdown || !$purchase_line_in_lot_list);
+
+			if (!empty($row_batch_id)) {
+				$max_qty_msg = __('lang_v1.batch_quantity_not_available', [
+					'max' => trim($formatted_max_quantity.' '.$product->unit),
+				]);
+			}
+		@endphp
 		@if( session()->get('business.enable_lot_number') == 1 || session()->get('business.enable_product_expiry') == 1)
 		@php
 			$lot_enabled = session()->get('business.enable_lot_number');
@@ -200,7 +288,7 @@
 				$lot_no_line_id = $product->lot_no_line_id;
 			}
 		@endphp
-		@if(!empty($product->lot_numbers) && empty($is_sales_order))
+		@if($show_lot_expiry_dropdown && !($batch_purchase_line_id && !$purchase_line_in_lot_list))
 			<select class="form-control lot_number input-sm" name="products[{{$row_count}}][lot_no_line_id]" @if(!empty($product->transaction_sell_lines_id)) disabled @endif>
 				<option value="">@lang('lang_v1.lot_n_expiry')</option>
 				@foreach($product->lot_numbers as $lot_number)
@@ -232,6 +320,12 @@
 				@endforeach
 			</select>
 		@endif
+	@endif
+	@if($need_hidden_lot_for_batch_map)
+		<input type="hidden" name="products[{{$row_count}}][lot_no_line_id]" value="{{ $batch_purchase_line_id }}" class="lot_no_line_id_batch_purchase_line">
+	@endif
+	@if(session()->get('business.enable_batch_pricing'))
+		<input type="hidden" class="row_batch_id" name="products[{{$row_count}}][batch_id]" value="{{ $row_batch_id ?? '' }}">
 	@endif
 	@if(!empty($is_direct_sell))
   		<br>
@@ -275,6 +369,10 @@
 
         			if(!empty($product->lot_no_line_id)){
         				$max_qty_msg = __('lang_v1.quantity_error_msg_in_lot', ['qty'=> $max_qty_rule, 'unit' => $unit_name  ]);
+        			} elseif(!empty($row_batch_id)){
+        				$max_qty_msg = __('lang_v1.batch_quantity_not_available', [
+        					'max' => trim(number_format($max_qty_rule, session('business.quantity_precision', 2), session('currency')['decimal_separator'], session('currency')['thousand_separator']).' '.$unit_name),
+        				]);
         			}
 
         			if($value['allow_decimal']) {
@@ -283,11 +381,12 @@
         		@endphp
         	@endif
         @endforeach
-		<div class="input-group input-number" style="border-radius: 10px; overflow: hidden; box-shadow: 0 4px 12px rgba(22,17,96,0.12), 0 2px 4px rgba(22,17,96,0.08); border: 1px solid rgba(22,17,96,0.15); background: #ffffff; position: relative;">
+		<div class="input-group input-number" style="max-width: 120px; border-radius: 10px; overflow: hidden; box-shadow: 0 4px 12px rgba(22,17,96,0.12), 0 2px 4px rgba(22,17,96,0.08); border: 1px solid rgba(22,17,96,0.15); background: #ffffff; position: relative;">
 			<span class="input-group-btn"><button type="button" class="btn btn-default btn-flat quantity-down" style="background: linear-gradient(135deg, #ff6b6b 0%, #ee5a52 100%); border: none; color: white; padding: 6px 10px; transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1); font-weight: 600; box-shadow: inset 0 1px 0 rgba(255,255,255,0.2);"><i class="fa fa-minus" style="font-size: 11px;"></i></button></span>
-		<input type="text" data-min="1" style="width: auto; border: none; padding: 8px 10px; font-size: 13px; font-weight: 600; text-align: center; background: #ffffff; color: #1e293b; letter-spacing: 0.3px;"
+		<input type="text" data-min="1" style="width: 50px; border: none; padding: 8px 5px; font-size: 13px; font-weight: 600; text-align: center; background: #ffffff; color: #1e293b; letter-spacing: 0.3px;"
 			class="form-control pos_quantity input_number mousetrap input_quantity" 
 			value="{{@format_quantity($product->quantity_ordered)}}" name="products[{{$row_count}}][quantity]" data-allow-overselling="@if(empty($pos_settings['allow_overselling'])){{'false'}}@else{{'true'}}@endif" 
+			data-qty_available="{{$product->qty_available}}" 
 			@if($allow_decimal) 
 				data-decimal=1 
 			@else 
@@ -298,7 +397,7 @@
 			data-rule-required="true" 
 			data-msg-required="@lang('validation.custom-messages.this_field_is_required')" 
 			@if($product->enable_stock && empty($pos_settings['allow_overselling']) && empty($is_sales_order) )
-				data-rule-max-value="{{$max_qty_rule}}" data-qty_available="{{$product->qty_available}}" data-msg-max-value="{{$max_qty_msg}}" 
+				data-rule-max-value="{{$max_qty_rule}}" data-msg-max-value="{{$max_qty_msg}}" 
 				data-msg_max_default="@lang('validation.custom-messages.quantity_not_available', ['qty'=> $product->formatted_qty_available, 'unit' => $product->unit  ])" 
 			@endif 
 		>
@@ -439,16 +538,52 @@
 		<input type="hidden" name="products[{{$row_count}}][line_discount_amount]" class="row_discount_amount" value="{{@num_format($discount_amount)}}">
 		<input type="hidden" name="products[{{$row_count}}][line_discount_type]" class="row_discount_type" value="{{$discount_type}}">
 	@endif
-	<td class="{{$hide_tax}}">
-			@php
-				$msp_unit_price_inc_tax = !empty($product->min_sell_price_inc_tax) ? $product->min_sell_price_inc_tax : $unit_price_inc_tax;
-			@endphp
-			<input type="text" style="width: auto" name="products[{{$row_count}}][unit_price_inc_tax]" class="form-control pos_unit_price_inc_tax input_number" value="{{@num_format($unit_price_inc_tax)}}" @if(!$edit_price) readonly @endif @if(!empty($pos_settings['enable_msp']) && empty($bypass_msp)) data-rule-min-value="{{$msp_unit_price_inc_tax}}" data-msg-min-value="{{__('lang_v1.minimum_selling_price_error')}}" @endif>
-	</td>
+	<!-- Unit Price column (always visible) -->
 	<td class="text-center" style="vertical-align: middle;">
+		<span class="unit_price_before_discount_text" style="font-weight: 500; font-size: 14px; color: #475569;">
+			@format_currency($base_price_inc_tax)
+		</span>
+	</td>
+
+	<!-- Discount column (always visible) -->
+	<td class="text-center" style="vertical-align: middle;">
+		<div class="row_discount_text_container text-success" style="font-size: 14px; text-align: center;">
+			@if($discount_amount > 0)
+				@if($discount_type == 'percentage')
+					<span class="row_discount_amount_text" style="display: block; font-weight: 600; color: #10b981;">@format_currency($base_price_inc_tax * ($discount_amount / 100))</span>
+					<small class="row_discount_percent_text text-muted" style="font-size: 11px; display: block; color: #10b981; opacity: 0.85;">{{@num_format($discount_amount)}}%</small>
+				@else
+					<span class="row_discount_amount_text" style="display: block; font-weight: 600; color: #10b981;">@format_currency($discount_amount)</span>
+					<small class="row_discount_percent_text text-muted" style="font-size: 11px; display: block;"></small>
+				@endif
+			@else
+				<span class="row_discount_amount_text" style="display: block; font-weight: 600; color: #10b981;">@format_currency(0)</span>
+				<small class="row_discount_percent_text text-muted" style="font-size: 11px; display: block;"></small>
+			@endif
+		</div>
+	</td>
+
+	<!-- Total (After Disc.) column -->
+	<td class="text-center" style="vertical-align: middle;">
+		<!-- Hidden fields for discount so auto-discounts apply in POS JS calculator -->
+		@if(empty($is_direct_sell))
+			@php
+				$edit_unit_price_before_discount = !empty($product->unit_price_before_discount) ? $product->unit_price_before_discount : $product->default_sell_price;
+			@endphp
+			@if(!empty($action) && $action == 'edit')
+				<input type="hidden" name="products[{{$row_count}}][unit_price]" class="pos_unit_price input_number" value="{{@num_format($edit_unit_price_before_discount)}}">
+			@endif
+			<input type="hidden" name="products[{{$row_count}}][line_discount_amount]" class="row_discount_amount" value="{{@num_format($discount_amount)}}">
+			<input type="hidden" name="products[{{$row_count}}][line_discount_type]" class="row_discount_type" value="{{$discount_type}}">
+		@endif
+
+		@php
+			$msp_unit_price_inc_tax = !empty($product->min_sell_price_inc_tax) ? $product->min_sell_price_inc_tax : $discounted_unit_price_inc_tax;
+		@endphp
+		<input type="hidden" name="products[{{$row_count}}][unit_price_inc_tax]" class="pos_unit_price_inc_tax input_number" value="{{@num_format($discounted_unit_price_inc_tax)}}" @if(!empty($pos_settings['enable_msp']) && empty($bypass_msp)) data-rule-min-value="{{$msp_unit_price_inc_tax}}" data-msg-min-value="{{__('lang_v1.minimum_selling_price_error')}}" @endif>
+
 		@php
 			$subtotal_type = !empty($pos_settings['is_pos_subtotal_editable']) ? 'text' : 'hidden';
-
 		@endphp
 		<input style="width: auto; border: none; background: transparent; font-size: 16px; font-weight: 700; color: #1e293b; text-align: center; letter-spacing: 0.5px;" type="{{$subtotal_type}}" class="form-control pos_line_total @if(!empty($pos_settings['is_pos_subtotal_editable'])) input_number @endif" value="{{@num_format($product->quantity_ordered*$unit_price_inc_tax )}}">
 		<span class="display_currency pos_line_total_text @if(!empty($pos_settings['is_pos_subtotal_editable'])) hide @endif" data-currency_symbol="true" style="font-size: 16px; font-weight: 700; color: #1e293b; letter-spacing: 0.5px; text-shadow: 0 1px 2px rgba(0,0,0,0.1);">{{$product->quantity_ordered*$unit_price_inc_tax}}</span>

@@ -7,6 +7,7 @@ use App\BusinessLocation;
 use App\Discount;
 use App\Media;
 use App\Product;
+use App\ProductBatch;
 use App\ProductRack;
 use App\ProductVariation;
 use App\PurchaseLine;
@@ -21,6 +22,7 @@ use App\VariationLocationDetails;
 use App\VariationTemplate;
 use App\VariationValueTemplate;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 class ProductUtil extends Util
 {
@@ -527,6 +529,7 @@ class ProductUtil extends Util
             'p.product_custom_field18',
             'p.product_custom_field19',
             'p.product_custom_field20',
+            'p.product_description',
             'pv.name as product_variation_name',
             'pv.is_dummy as is_dummy',
             'variations.name as variation_name',
@@ -692,7 +695,10 @@ class ProductUtil extends Util
             $tax_details = TaxRate::find($tax_id);
             if (!empty($tax_details)) {
                 $output['tax_id'] = $tax_id;
-                $output['tax'] = ($tax_details->amount / 100) * ($output['total_before_tax'] - $output['discount']);
+                $tax_base = $output['total_before_tax'] - $output['discount'];
+                $output['tax'] = ($tax_details->calculation_type ?? 'percentage') == 'fixed'
+                    ? $tax_details->amount
+                    : ($tax_details->amount / 100) * $tax_base;
             }
         }
 
@@ -711,9 +717,22 @@ class ProductUtil extends Util
     public function generateProductSku($string)
     {
         $business_id = request()->session()->get('user.business_id');
-        $sku_prefix = Business::where('id', $business_id)->value('sku_prefix');
+        $business = Business::where('id', $business_id)->first(['sku_prefix', 'sku_starting_number', 'last_auto_generated_sku']);
+        $sku_prefix = $business->sku_prefix ?? '';
+        $starting_number = $business->sku_starting_number ?? 1;
 
-        return $sku_prefix . str_pad($string, 4, '0', STR_PAD_LEFT);
+        // If the configured starting number is increased, honor it immediately.
+        if (! empty($business->last_auto_generated_sku)) {
+            $next_auto_sku = $business->last_auto_generated_sku + 1;
+            $sku_number = max($starting_number, $next_auto_sku);
+        } else {
+            $sku_number = $starting_number;
+        }
+
+        // Update the last auto-generated SKU number for next time
+        Business::where('id', $business_id)->update(['last_auto_generated_sku' => $sku_number]);
+
+        return $sku_prefix . str_pad($sku_number, 4, '0', STR_PAD_LEFT);
     }
 
     /**
@@ -923,13 +942,23 @@ class ProductUtil extends Util
             $variation_details->default_purchase_price = $variation_data['pp_without_discount'];
 
             //Set default purchase price inc. tax
-            $variation_details->dpp_inc_tax = $this->calc_percentage($variation_details->default_purchase_price, $tax_rate, $variation_details->default_purchase_price);
+            $tax_calculation_type = !empty($variation_details->product->product_tax->calculation_type) ? $variation_details->product->product_tax->calculation_type : 'percentage';
+
+            if ($tax_calculation_type == 'fixed') {
+                $variation_details->dpp_inc_tax = $variation_details->default_purchase_price + $tax_rate;
+            } else {
+                $variation_details->dpp_inc_tax = $this->calc_percentage($variation_details->default_purchase_price, $tax_rate, $variation_details->default_purchase_price);
+            }
 
             //Set default sell price inc. tax
             $variation_details->sell_price_inc_tax = $variation_data['sell_price_inc_tax'];
 
-            //set sell price inc. tax
-            $variation_details->default_sell_price = $this->calc_percentage_base($variation_details->sell_price_inc_tax, $tax_rate);
+            //set sell price exc. tax
+            if ($tax_calculation_type == 'fixed') {
+                $variation_details->default_sell_price = max($variation_details->sell_price_inc_tax - $tax_rate, 0);
+            } else {
+                $variation_details->default_sell_price = $this->calc_percentage_base($variation_details->sell_price_inc_tax, $tax_rate);
+            }
 
             //set profit margin
             $variation_details->profit_percent = $this->get_percent($variation_details->default_purchase_price, $variation_details->default_sell_price);
@@ -1090,8 +1119,14 @@ class ProductUtil extends Util
 
         $price_exc_tax = $price_inc_tax;
         if (!empty($price_inc_tax) && !empty($tax_id)) {
-            $tax_amount = TaxRate::where('id', $tax_id)->value('amount');
-            $price_exc_tax = $this->calc_percentage_base($price_inc_tax, $tax_amount);
+            $tax = TaxRate::select('amount', 'calculation_type')->find($tax_id);
+            if (!empty($tax)) {
+                if (($tax->calculation_type ?? 'percentage') == 'fixed') {
+                    $price_exc_tax = max($price_inc_tax - $tax->amount, 0);
+                } else {
+                    $price_exc_tax = $this->calc_percentage_base($price_inc_tax, $tax->amount);
+                }
+            }
         }
 
         return [
@@ -1139,6 +1174,7 @@ class ProductUtil extends Util
         $locations = BusinessLocation::forDropdown($business_id)->toArray();
 
         $tax_percent = !empty($product->product_tax->amount) ? $product->product_tax->amount : 0;
+        $tax_type = !empty($product->product_tax->calculation_type) ? $product->product_tax->calculation_type : 'percentage';
         $tax_id = !empty($product->product_tax->id) ? $product->product_tax->id : null;
 
         foreach ($input as $key => $value) {
@@ -1149,7 +1185,7 @@ class ProductUtil extends Util
                 $purchase_lines = [];
 
                 $purchase_price = $this->num_uf(trim($value['purchase_price']));
-                $item_tax = $this->calc_percentage($purchase_price, $tax_percent);
+                $item_tax = $tax_type == 'fixed' ? $tax_percent : $this->calc_percentage($purchase_price, $tax_percent);
                 $purchase_price_inc_tax = $purchase_price + $item_tax;
                 $qty = $this->num_uf(trim($value['quantity']));
 
@@ -1270,6 +1306,169 @@ class ProductUtil extends Util
             $purchase_line->purchase_order_line_id = !empty($data['purchase_order_line_id']) ? $data['purchase_order_line_id'] : null;
             $purchase_line->purchase_requisition_line_id = !empty($data['purchase_requisition_line_id']) && $transaction->type == 'purchase_order' ? $data['purchase_requisition_line_id'] : null;
 
+            // Batch-based pricing: persist per-batch selling price, stable batch_id
+            // (product_batches), and auto-assign batch labels on new lines.
+            // Only applied for stock-bearing purchase transactions, not for
+            // purchase_order / purchase_requisition templates (they don't hold stock).
+            $is_stock_transaction = in_array($transaction->type, ['purchase', 'opening_stock', 'purchase_transfer']);
+            if ($is_stock_transaction) {
+                $skip_batch = !empty($data['skip_batch']) && ($data['skip_batch'] === '1' || $data['skip_batch'] === 1 || $data['skip_batch'] === true);
+                $refill_batch_id = !empty($data['product_batch_id']) ? (int) $data['product_batch_id'] : null;
+
+                if (Schema::hasTable('product_batches')) {
+                    $refill_batch = null;
+                    if ($refill_batch_id) {
+                        $refill_batch = ProductBatch::where('id', $refill_batch_id)
+                            ->where('business_id', $transaction->business_id)
+                            ->where('product_id', $data['product_id'])
+                            ->where('variation_id', $data['variation_id'])
+                            ->where('location_id', $transaction->location_id)
+                            ->first();
+                    }
+
+                    if ($refill_batch) {
+                        $purchase_line->batch_id = $refill_batch->id;
+                        $purchase_line->batch_number = $refill_batch->batch_label;
+                    } elseif ($skip_batch) {
+                        $batch = ProductBatch::firstOrCreateBatchOne(
+                            (int) $transaction->business_id,
+                            (int) $data['product_id'],
+                            (int) $data['variation_id'],
+                            (int) $transaction->location_id
+                        );
+                        $purchase_line->batch_id = $batch->id;
+                        $purchase_line->batch_number = 'Batch 1';
+                        $purchase_line->batch_selling_price = null;
+                        $purchase_line->batch_selling_price_inc_tax = null;
+                        $purchase_line->batch_profit_margin = null;
+                    } else {
+                        if (empty($purchase_line->batch_id)) {
+                            $label = !empty($data['batch_number'])
+                                ? $data['batch_number']
+                                : ProductBatch::nextBatchLabel(
+                                    (int) $transaction->business_id,
+                                    (int) $data['product_id'],
+                                    (int) $data['variation_id'],
+                                    (int) $transaction->location_id
+                                );
+                            $batch = ProductBatch::firstOrCreate(
+                                [
+                                    'business_id' => $transaction->business_id,
+                                    'product_id' => $data['product_id'],
+                                    'variation_id' => $data['variation_id'],
+                                    'location_id' => $transaction->location_id,
+                                    'batch_label' => $label,
+                                ],
+                                []
+                            );
+                            $purchase_line->batch_id = $batch->id;
+                            $purchase_line->batch_number = $batch->batch_label;
+                        } elseif (!empty($data['batch_number']) && empty($purchase_line->batch_number)) {
+                            $purchase_line->batch_number = $data['batch_number'];
+                        }
+                    }
+
+                    if (!$skip_batch) {
+                        $batch_sp_raw = $data['batch_selling_price_inc_tax']
+                            ?? ($data['default_sell_price'] ?? null);
+                        $tax_type = $data['selling_price_tax_type'] ?? 'exclusive';
+
+                        if ($batch_sp_raw !== null && $batch_sp_raw !== '') {
+                            $price_uf = ($this->num_uf($batch_sp_raw, $currency_details)) / $multiplier;
+                            
+                            $sell_tax_rate = 0;
+                            $tax_calculation_type = 'percentage';
+                            if (!empty($purchase_line->tax_id)) {
+                                $tax_obj = \App\TaxRate::find($purchase_line->tax_id);
+                                if ($tax_obj) { 
+                                    $sell_tax_rate = $tax_obj->amount; 
+                                    $tax_calculation_type = $tax_obj->calculation_type ?? 'percentage';
+                                }
+                            }
+
+                            if ($tax_type == 'inclusive') {
+                                $purchase_line->batch_selling_price_inc_tax = $price_uf;
+                                if ($tax_calculation_type == 'fixed') {
+                                    $purchase_line->batch_selling_price = max($price_uf - $sell_tax_rate, 0);
+                                } else {
+                                    $purchase_line->batch_selling_price = $this->calc_percentage_base($price_uf, $sell_tax_rate);
+                                }
+                            } else {
+                                $purchase_line->batch_selling_price = $price_uf;
+                                if ($tax_calculation_type == 'fixed') {
+                                    $purchase_line->batch_selling_price_inc_tax = $price_uf + $sell_tax_rate;
+                                } else {
+                                    $purchase_line->batch_selling_price_inc_tax = $this->calc_percentage($price_uf, $sell_tax_rate, $price_uf);
+                                }
+                            }
+                        }
+
+                        $batch_margin_raw = $data['batch_profit_margin']
+                            ?? ($data['profit_percent'] ?? null);
+                        if ($batch_margin_raw !== null && $batch_margin_raw !== '') {
+                            $purchase_line->batch_profit_margin = $this->num_uf($batch_margin_raw, $currency_details);
+                        }
+                    }
+                } else {
+                    if ($skip_batch) {
+                        $purchase_line->batch_number = 'Batch 1';
+                        $purchase_line->batch_selling_price = null;
+                        $purchase_line->batch_selling_price_inc_tax = null;
+                        $purchase_line->batch_profit_margin = null;
+                    } else {
+                        if (!$purchase_line->exists && empty($data['batch_number'])) {
+                            $purchase_line->batch_number = PurchaseLine::nextBatchNumber(
+                                $data['product_id'],
+                                $data['variation_id'],
+                                $transaction->location_id
+                            );
+                        } elseif (!empty($data['batch_number'])) {
+                            $purchase_line->batch_number = $data['batch_number'];
+                        }
+
+                        $batch_sp_raw = $data['batch_selling_price_inc_tax']
+                            ?? ($data['default_sell_price'] ?? null);
+                        $tax_type = $data['selling_price_tax_type'] ?? 'exclusive';
+
+                        if ($batch_sp_raw !== null && $batch_sp_raw !== '') {
+                            $price_uf = ($this->num_uf($batch_sp_raw, $currency_details)) / $multiplier;
+                            
+                            $sell_tax_rate = 0;
+                            $tax_calculation_type = 'percentage';
+                            if (!empty($purchase_line->tax_id)) {
+                                $tax_obj = \App\TaxRate::find($purchase_line->tax_id);
+                                if ($tax_obj) { 
+                                    $sell_tax_rate = $tax_obj->amount; 
+                                    $tax_calculation_type = $tax_obj->calculation_type ?? 'percentage';
+                                }
+                            }
+
+                            if ($tax_type == 'inclusive') {
+                                $purchase_line->batch_selling_price_inc_tax = $price_uf;
+                                if ($tax_calculation_type == 'fixed') {
+                                    $purchase_line->batch_selling_price = max($price_uf - $sell_tax_rate, 0);
+                                } else {
+                                    $purchase_line->batch_selling_price = $this->calc_percentage_base($price_uf, $sell_tax_rate);
+                                }
+                            } else {
+                                $purchase_line->batch_selling_price = $price_uf;
+                                if ($tax_calculation_type == 'fixed') {
+                                    $purchase_line->batch_selling_price_inc_tax = $price_uf + $sell_tax_rate;
+                                } else {
+                                    $purchase_line->batch_selling_price_inc_tax = $this->calc_percentage($price_uf, $sell_tax_rate, $price_uf);
+                                }
+                            }
+                        }
+
+                        $batch_margin_raw = $data['batch_profit_margin']
+                            ?? ($data['profit_percent'] ?? null);
+                        if ($batch_margin_raw !== null && $batch_margin_raw !== '') {
+                            $purchase_line->batch_profit_margin = $this->num_uf($batch_margin_raw, $currency_details);
+                        }
+                    }
+                }
+            }
+
             if (!empty($data['secondary_unit_quantity'])) {
                 $purchase_line->secondary_unit_quantity = $this->num_uf($data['secondary_unit_quantity']);
             }
@@ -1346,6 +1545,11 @@ class ProductUtil extends Util
         //update purchase lines
         if (!empty($updated_purchase_lines)) {
             $transaction->purchase_lines()->saveMany($updated_purchase_lines);
+            if (Schema::hasTable('product_batches')) {
+                foreach ($updated_purchase_lines as $saved_pl) {
+                    ProductBatch::syncSellPricesFromPurchaseLine($saved_pl);
+                }
+            }
         }
 
         return $delete_purchase_lines;
@@ -1613,8 +1817,8 @@ class ProductUtil extends Util
         $discount = $query->first();
 
         if (!empty($discount)) {
-            $discount->formated_starts_at = $this->format_date($discount->starts_at->toDateTimeString(), true);
-            $discount->formated_ends_at = $this->format_date($discount->ends_at->toDateTimeString(), true);
+            $discount->formated_starts_at = !empty($discount->starts_at) ? $this->format_date($discount->starts_at->toDateTimeString(), true) : '';
+            $discount->formated_ends_at = !empty($discount->ends_at) ? $this->format_date($discount->ends_at->toDateTimeString(), true) : '';
         }
 
         return $discount;
@@ -2445,6 +2649,37 @@ class ProductUtil extends Util
             ->orderBy('stock', 'asc');
 
         return $products;
+    }
+
+    /**
+     * Keep batch / purchase-line sell prices aligned with the variation default
+     * (product list price) so POS and product edit stay in sync.
+     */
+    public function syncVariationSellPriceToStockRecords(Variation $variation): void
+    {
+        if (empty($variation->id)) {
+            return;
+        }
+
+        $sell_inc = $variation->sell_price_inc_tax;
+        $sell_exc = $variation->default_sell_price;
+        $profit = $variation->profit_percent;
+
+        PurchaseLine::where('variation_id', $variation->id)
+            ->update([
+                'batch_selling_price_inc_tax' => $sell_inc,
+                'batch_selling_price' => $sell_exc,
+                'batch_profit_margin' => $profit,
+            ]);
+
+        if (Schema::hasTable('product_batches')) {
+            ProductBatch::where('variation_id', $variation->id)
+                ->update([
+                    'sell_price_inc_tax' => $sell_inc,
+                    'sell_price_exc_tax' => $sell_exc,
+                    'profit_margin' => $profit,
+                ]);
+        }
     }
 
 
