@@ -1,4 +1,4 @@
-name: Deploy UltimatePOS (viva.nammabrand.digipartner.lk via SFTP)
+name: Deploy UltimatePOS (nammabrand.digipartner.lk via SFTP)
 
 on:
   push:
@@ -22,7 +22,6 @@ jobs:
           chmod 600 /tmp/ultimpos_key
           echo "Fingerprint (ED25519 expected):"
           ssh-keygen -lf /tmp/ultimpos_key
-
       - name: SSH preflight (connect & exit)
         run: |
           # Note: ULTIMPOS_SSH_HOST is your server SSH/SFTP host (often an IP/hosting hostname),
@@ -33,7 +32,6 @@ jobs:
               -o IdentitiesOnly=yes \
               "${{ secrets.ULTIMPOS_SSH_USER }}@${{ secrets.ULTIMPOS_SSH_HOST }}" \
               "echo SSH OK: \$(whoami) on \$(hostname)"
-
       # --- Build assets (NPM) ---
       - name: Install Node.js
         if: ${{ hashFiles('package.json') != '' }}
@@ -46,7 +44,6 @@ jobs:
         run: |
           npm ci
           npm run build
-
       # --- Build deploy artifacts (no vendor) ---
       - name: Prepare deploy artifacts
         shell: bash
@@ -54,64 +51,48 @@ jobs:
           set -e
           rm -rf deploy_app deploy_public
           mkdir -p deploy_app deploy_public
-
           # Core app (NO vendor, NO public)
           cp -r app bootstrap config database routes artisan composer.json composer.lock phpunit.xml .htaccess Modules deploy_app/ 2>/dev/null || true
-
           # Translations
           if [ -d lang ]; then cp -r lang deploy_app/; fi
           mkdir -p deploy_app/resources
           [ -d resources/lang ]  && cp -r resources/lang  deploy_app/resources/
           [ -d resources/views ] && cp -r resources/views deploy_app/resources/
-
           # Laravel runtime skeleton
           mkdir -p deploy_app/storage/app
           mkdir -p deploy_app/storage/framework/{cache,sessions,views}
           mkdir -p deploy_app/storage/logs
           mkdir -p deploy_app/bootstrap/cache
           touch deploy_app/storage/.gitignore
-
           # Public contents
           rsync -a public/ deploy_public/
-
           # Ensure public/build is deployed and also available under deploy_app/public/build
           mkdir -p deploy_app/public/build
           if [ -d public/build ]; then rsync -a public/build/ deploy_public/build/; fi
           if [ -d public/build ]; then rsync -a public/build/ deploy_app/public/build/; fi
-
           # ✅ Ensure .htaccess is included explicitly
           if [ -f public/.htaccess ]; then cp public/.htaccess deploy_public/.htaccess; fi
-
           # Write split-docroot index.php that points to /laravel
           cat > deploy_public/index.php <<'PHP'
           <?php
-
           use Illuminate\Contracts\Http\Kernel;
           use Illuminate\Http\Request;
-
           define('LARAVEL_START', microtime(true));
-
           // maintenance file relative to public docroot
           if (file_exists($maintenance = __DIR__ . '/laravel/storage/framework/maintenance.php')) {
               require $maintenance;
           }
-
           // Point to the 'laravel' directory (relative to public_html/)
           define('LARAVEL_BASE', __DIR__ . '/laravel');
-
           require LARAVEL_BASE . '/vendor/autoload.php';
           $app = require LARAVEL_BASE . '/bootstrap/app.php';
-
           /** @var Kernel $kernel */
           $kernel = $app->make(Kernel::class);
-
           $response = tap($kernel->handle(
               $request = Request::capture()
           ))->send();
-
           $kernel->terminate($request, $response);
           PHP
-
       # --- Create remote directories first ---
       - name: Create remote directory structure
         uses: appleboy/ssh-action@v1.0.3
@@ -127,7 +108,6 @@ jobs:
             mkdir -p ~/domains/digipartner.lk/public_html/nammabrand/laravel/storage/framework/{cache,sessions,views}
             mkdir -p ~/domains/digipartner.lk/public_html/nammabrand/laravel/bootstrap/cache
             echo "Directory structure created"
-
       # --- SFTP uploads ---
       - name: Upload app via SFTP (to /laravel)
         uses: wlixcc/SFTP-Deploy-Action@v1.2.4
@@ -167,19 +147,16 @@ jobs:
             set -e
             # Target nammabrand.digipartner.lk Laravel app dir
             cd ~/domains/digipartner.lk/public_html/nammabrand/laravel
-
             # Safety: do not run artisan/migrations until the subdomain has its own .env
             if [ ! -f .env ]; then
               echo "❌ Missing .env at $(pwd)/.env"
               echo "Create it with separate DB credentials and correct APP_URL=https://nammabrand.digipartner.lk"
               exit 1
             fi
-
             # Ensure runtime dirs
             mkdir -p storage/framework/{cache,sessions,views}
             mkdir -p bootstrap/cache
             chmod -R 755 storage bootstrap/cache || true
-
             # Check PHP extensions
             REQUIRED="mbstring intl bcmath curl dom fileinfo gd json openssl pdo pdo_mysql tokenizer xml sodium"
             MISSING=""
@@ -188,7 +165,6 @@ jobs:
               echo "❌ Missing PHP extensions:$MISSING"
               exit 1
             fi
-
             # Install composer if missing
             if ! command -v composer >/dev/null 2>&1; then
               php -r "copy('https://getcomposer.org/installer', 'composer-setup.php');"
@@ -196,28 +172,21 @@ jobs:
               rm composer-setup.php
               export PATH="$HOME/bin:$PATH"
             fi
-
             composer install --no-dev --prefer-dist --optimize-autoloader --no-interaction --no-progress
-
             # Clear & rebuild caches
             php artisan optimize:clear || true
-
             # Publish module assets and migrations
             php artisan module:publish || true
             # Note: Inventory module may not exist in all installations
             php artisan module:publish-migration Inventory || echo "Inventory module not found, skipping..."
-
             # Run migrations
             php artisan migrate --force
-
             # Seed the database (includes currencies)
             # COMMENTED OUT: Only run on first-time setup, not on every deployment
             # Uncomment only if this is a fresh or empty database
             # php artisan db:seed --force
-
             # Storage link
             php artisan storage:link || true
-
             # Symlink for user-uploads within nammabrand docroot
             cd ~/domains/digipartner.lk/public_html/nammabrand
             rm -rf user-uploads 2>/dev/null || true
