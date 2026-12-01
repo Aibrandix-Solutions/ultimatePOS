@@ -1,4 +1,4 @@
-name: Deploy UltimatePOS (nammabrand.digipartner.lk via SFTP)
+name: Deploy UltimatePOS (viva.nammabrand.digipartner.lk via SFTP)
 
 on:
   push:
