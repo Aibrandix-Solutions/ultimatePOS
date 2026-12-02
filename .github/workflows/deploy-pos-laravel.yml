@@ -1,219 +1,195 @@
-name: Deploy UltimatePOS (nammabrand.digipartner.lk via SFTP)
+name: Deploy NammaBrand VPS
 
 on:
   push:
-    branches: [ nammabrand ]
+    branches: [nammabrand]
   workflow_dispatch:
+
+concurrency:
+  group: deploy-nammabrand-vps
+  cancel-in-progress: true
 
 jobs:
   build-and-deploy:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 90
+
+    env:
+      REMOTE_PATH: /home/admin/domains/nammabrand.digipartner.lk/public_html
+      REMOTE_BACKEND_PATH: /home/admin/domains/nammabrand.digipartner.lk/public_html/laravel
 
     steps:
-      - name: Checkout
+      - name: Checkout branch
         uses: actions/checkout@v4
 
-      # --- Validate secrets & connectivity (preflight) ---
-      - name: Configure SSH
+      - name: Validate SSH key
         run: |
           set -e
-          mkdir -p ~/.ssh
-          chmod 700 ~/.ssh
+          echo "${{ secrets.GENXCHERRI_SSH_KEY }}" > /tmp/vps_key
+          chmod 600 /tmp/vps_key
+          ssh-keygen -lf /tmp/vps_key
 
-          # Private keys must end with a newline or OpenSSH may ignore them
-          # and fall back to password auth ("Permission denied, please try again").
-          printf '%s\n' "${{ secrets.ULTIMPOS_SSH_KEY }}" | tr -d '\r' > /tmp/ultimpos_key
-          chmod 600 /tmp/ultimpos_key
-
-          if ! grep -q "BEGIN .*PRIVATE KEY" /tmp/ultimpos_key; then
-            echo "ULTIMPOS_SSH_KEY is not a private key. Paste the full private key file (BEGIN ... PRIVATE KEY), not the .pub file."
-            exit 1
-          fi
-
-          echo "Fingerprint:"
-          ssh-keygen -lf /tmp/ultimpos_key
-
-          # Fails if the secret is a public key or otherwise unusable for login.
-          ssh-keygen -y -f /tmp/ultimpos_key >/tmp/ultimpos_key.pub
-          echo "Public key (add this exact line to the server ~/.ssh/authorized_keys if SSH still fails):"
-          cat /tmp/ultimpos_key.pub
-
-      - name: SSH preflight (connect & exit)
+      - name: Test SSH connection
         run: |
-          # Note: ULTIMPOS_SSH_HOST is the SSH/SFTP hostname or IP, not nammabrand.digipartner.lk.
-          ssh -i /tmp/ultimpos_key \
-              -p "${{ secrets.ULTIMPOS_SSH_PORT }}" \
-              -o StrictHostKeyChecking=no \
-              -o IdentitiesOnly=yes \
-              -o BatchMode=yes \
-              -o PreferredAuthentications=publickey \
-              -o ConnectTimeout=30 \
-              "${{ secrets.ULTIMPOS_SSH_USER }}@${{ secrets.ULTIMPOS_SSH_HOST }}" \
-              "echo SSH OK: \$(whoami) on \$(hostname)"
-      # --- Build assets (NPM) ---
-      - name: Install Node.js
-        if: ${{ hashFiles('package.json') != '' }}
-        uses: actions/setup-node@v4
-        with:
-          node-version: "20"
+          ssh -i /tmp/vps_key \
+            -p "${{ secrets.GENXCHERRI_SSH_PORT }}" \
+            -o StrictHostKeyChecking=no \
+            -o IdentitiesOnly=yes \
+            -o BatchMode=yes \
+            -o ConnectTimeout=30 \
+            "${{ secrets.GENXCHERRI_SSH_USER }}@${{ secrets.GENXCHERRI_SSH_HOST }}" \
+            "echo 'SSH connected successfully'"
 
-      - name: Build Assets
-        if: ${{ hashFiles('package.json') != '' }}
-        run: |
-          npm ci
-          npm run build
-      # --- Build deploy artifacts (no vendor) ---
-      - name: Prepare deploy artifacts
-        shell: bash
+      - name: Prepare deployment files
         run: |
           set -e
+
           rm -rf deploy_app deploy_public
           mkdir -p deploy_app deploy_public
-          # Core app (NO vendor, NO public)
-          cp -r app bootstrap config database routes artisan composer.json composer.lock phpunit.xml .htaccess Modules deploy_app/ 2>/dev/null || true
-          # Translations
-          if [ -d lang ]; then cp -r lang deploy_app/; fi
-          mkdir -p deploy_app/resources
-          [ -d resources/lang ]  && cp -r resources/lang  deploy_app/resources/
-          [ -d resources/views ] && cp -r resources/views deploy_app/resources/
-          # Laravel runtime skeleton
-          mkdir -p deploy_app/storage/app
-          mkdir -p deploy_app/storage/framework/{cache,sessions,views}
+
+          rsync -a --delete \
+            --exclude='.git' \
+            --exclude='.github' \
+            --exclude='.env' \
+            --exclude='node_modules' \
+            --exclude='vendor' \
+            --exclude='storage' \
+            --exclude='bootstrap/cache' \
+            --exclude='deploy_app' \
+            --exclude='deploy_public' \
+            --exclude='tests' \
+            ./ deploy_app/
+
+          mkdir -p deploy_app/storage/app/public
+          mkdir -p deploy_app/storage/framework/cache
+          mkdir -p deploy_app/storage/framework/sessions
+          mkdir -p deploy_app/storage/framework/views
           mkdir -p deploy_app/storage/logs
           mkdir -p deploy_app/bootstrap/cache
-          touch deploy_app/storage/.gitignore
-          # Public contents
-          rsync -a public/ deploy_public/
-          # Ensure public/build is deployed and also available under deploy_app/public/build
-          mkdir -p deploy_app/public/build
-          if [ -d public/build ]; then rsync -a public/build/ deploy_public/build/; fi
-          if [ -d public/build ]; then rsync -a public/build/ deploy_app/public/build/; fi
-          # ✅ Ensure .htaccess is included explicitly
-          if [ -f public/.htaccess ]; then cp public/.htaccess deploy_public/.htaccess; fi
-          # Write split-docroot index.php that points to /laravel
-          cat > deploy_public/index.php <<'PHP'
+          touch deploy_app/storage/logs/.gitkeep
+
+          rsync -a --delete \
+            --exclude='uploads/' \
+            --exclude='index.php' \
+            public/ deploy_public/
+
+          cat > deploy_public/index.php <<'EOF'
           <?php
+
           use Illuminate\Contracts\Http\Kernel;
           use Illuminate\Http\Request;
+
           define('LARAVEL_START', microtime(true));
-          // maintenance file relative to public docroot
-          if (file_exists($maintenance = __DIR__ . '/laravel/storage/framework/maintenance.php')) {
+
+          if (file_exists($maintenance = __DIR__.'/laravel/storage/framework/maintenance.php')) {
               require $maintenance;
           }
-          // Point to the 'laravel' directory (relative to public_html/)
-          define('LARAVEL_BASE', __DIR__ . '/laravel');
-          require LARAVEL_BASE . '/vendor/autoload.php';
-          $app = require LARAVEL_BASE . '/bootstrap/app.php';
+
+          define('LARAVEL_BASE', __DIR__.'/laravel');
+
+          require LARAVEL_BASE.'/vendor/autoload.php';
+
+          $app = require_once LARAVEL_BASE.'/bootstrap/app.php';
+
           /** @var Kernel $kernel */
           $kernel = $app->make(Kernel::class);
-          $response = tap($kernel->handle(
+
+          $response = $kernel->handle(
               $request = Request::capture()
-          ))->send();
+          )->send();
+
           $kernel->terminate($request, $response);
-          PHP
-      # --- Create remote directories first ---
-      - name: Create remote directory structure
-        uses: appleboy/ssh-action@v1.0.3
-        with:
-          host: ${{ secrets.ULTIMPOS_SSH_HOST }}
-          port: ${{ secrets.ULTIMPOS_SSH_PORT }}
-          username: ${{ secrets.ULTIMPOS_SSH_USER }}
-          key: ${{ secrets.ULTIMPOS_SSH_KEY }}
-          script: |
-            set -e
-            # Create directory structure for nammabrand subdomain
-            mkdir -p ~/domains/digipartner.lk/public_html/nammabrand/laravel
-            mkdir -p ~/domains/digipartner.lk/public_html/nammabrand/laravel/storage/framework/{cache,sessions,views}
-            mkdir -p ~/domains/digipartner.lk/public_html/nammabrand/laravel/bootstrap/cache
-            echo "Directory structure created"
-      # --- SFTP uploads ---
-      - name: Upload app via SFTP (to /laravel)
-        uses: wlixcc/SFTP-Deploy-Action@v1.2.4
-        with:
-          server: ${{ secrets.ULTIMPOS_SSH_HOST }}
-          port: ${{ secrets.ULTIMPOS_SSH_PORT }}
-          username: ${{ secrets.ULTIMPOS_SSH_USER }}
-          ssh_private_key: ${{ secrets.ULTIMPOS_SSH_KEY }}
-          local_path: "deploy_app/*"
-          # Website: https://nammabrand.digipartner.lk
-          remote_path: "domains/digipartner.lk/public_html/nammabrand/laravel/"
-          delete_remote_files: false
-          sftp_only: true
+          EOF
 
-      - name: Upload public via SFTP (to /)
-        uses: wlixcc/SFTP-Deploy-Action@v1.2.4
-        with:
-          server: ${{ secrets.ULTIMPOS_SSH_HOST }}
-          port: ${{ secrets.ULTIMPOS_SSH_PORT }}
-          username: ${{ secrets.ULTIMPOS_SSH_USER }}
-          ssh_private_key: ${{ secrets.ULTIMPOS_SSH_KEY }}
-          local_path: "deploy_public/*"
-          # Website: https://nammabrand.digipartner.lk
-          remote_path: "domains/digipartner.lk/public_html/nammabrand/"
-          delete_remote_files: false
-          sftp_only: true
+          if [ -f public/.htaccess ]; then
+            cp public/.htaccess deploy_public/.htaccess
+          fi
 
-      # --- SSH: composer install & caches on the server ---
-      - name: SSH - composer install & caches
-        uses: appleboy/ssh-action@v1.0.3
-        with:
-          host: ${{ secrets.ULTIMPOS_SSH_HOST }}
-          port: ${{ secrets.ULTIMPOS_SSH_PORT }}
-          username: ${{ secrets.ULTIMPOS_SSH_USER }}
-          key: ${{ secrets.ULTIMPOS_SSH_KEY }}
-          script: |
-            set -e
-            # Target nammabrand.digipartner.lk Laravel app dir
-            cd ~/domains/digipartner.lk/public_html/nammabrand/laravel
-            # Safety: do not run artisan/migrations until the subdomain has its own .env
-            if [ ! -f .env ]; then
-              echo "❌ Missing .env at $(pwd)/.env"
-              echo "Create it with separate DB credentials and correct APP_URL=https://nammabrand.digipartner.lk"
-              exit 1
-            fi
-            # Ensure runtime dirs
-            mkdir -p storage/framework/{cache,sessions,views}
-            mkdir -p bootstrap/cache
-            chmod -R 755 storage bootstrap/cache || true
-            # Check PHP extensions (sodium is optional — sodium_compat polyfills it)
-            REQUIRED="mbstring intl bcmath curl dom fileinfo gd json openssl pdo pdo_mysql tokenizer xml"
-            MISSING=""
-            for ext in $REQUIRED; do php -m | grep -qi "^$ext$" || MISSING="$MISSING $ext"; done
-            if [ -n "$MISSING" ]; then
-              echo "❌ Missing PHP extensions:$MISSING"
-              exit 1
-            fi
-            php -m | grep -qi "^sodium$" || echo "Note: sodium not loaded; using sodium_compat"
-            mkdir -p storage/app/public custom_views
-            # Install composer if missing
-            if ! command -v composer >/dev/null 2>&1; then
-              php -r "copy('https://getcomposer.org/installer', 'composer-setup.php');"
-              mkdir -p "$HOME/bin"
-              php composer-setup.php --install-dir="$HOME/bin" --filename=composer
-              rm composer-setup.php
-              export PATH="$HOME/bin:$PATH"
-            fi
-            export COMPOSER_ALLOW_SUPERUSER=1
-            # Hostinger disables proc_open, so Composer cannot run artisan scripts.
-            composer install --no-dev --prefer-dist --optimize-autoloader --no-interaction --no-progress --no-scripts --ignore-platform-req=php
-            php artisan package:discover --ansi
-            # Clear & rebuild caches
-            php artisan optimize:clear || true
-            # Publish module assets and migrations
-            php artisan module:publish || true
-            # Note: Inventory module may not exist in all installations
-            php artisan module:publish-migration Inventory || echo "Inventory module not found, skipping..."
-            # Run migrations
-            php artisan migrate --force
-            # Seed the database (includes currencies)
-            # COMMENTED OUT: Only run on first-time setup, not on every deployment
-            # Uncomment only if this is a fresh or empty database
-            # php artisan db:seed --force
-            # Storage link
-            php artisan storage:link || true
-            # Symlink for user-uploads within nammabrand docroot
-            cd ~/domains/digipartner.lk/public_html/nammabrand
-            rm -rf user-uploads 2>/dev/null || true
-            ln -sf ./laravel/public/user-uploads user-uploads
-            ls -la user-uploads
+      - name: Create remote directories
+        run: |
+          ssh -i /tmp/vps_key \
+            -p "${{ secrets.GENXCHERRI_SSH_PORT }}" \
+            -o StrictHostKeyChecking=no \
+            -o IdentitiesOnly=yes \
+            -o BatchMode=yes \
+            -o ConnectTimeout=30 \
+            "${{ secrets.GENXCHERRI_SSH_USER }}@${{ secrets.GENXCHERRI_SSH_HOST }}" \
+            "mkdir -p '${{ env.REMOTE_PATH }}' '${{ env.REMOTE_BACKEND_PATH }}' '${{ env.REMOTE_PATH }}/uploads' && echo 'Remote directories ready'"
+
+      - name: Upload Laravel app to VPS
+        run: |
+          rsync -avz --delete \
+            --exclude='.env' \
+            --filter='protect .env' \
+            --exclude='storage' \
+            --filter='protect storage/' \
+            --exclude='vendor' \
+            --filter='protect vendor/' \
+            --exclude='custom_views' \
+            --filter='protect custom_views/' \
+            -e "ssh -i /tmp/vps_key -p ${{ secrets.GENXCHERRI_SSH_PORT }} -o StrictHostKeyChecking=no -o IdentitiesOnly=yes -o ConnectTimeout=30" \
+            ./deploy_app/ \
+            ${{ secrets.GENXCHERRI_SSH_USER }}@${{ secrets.GENXCHERRI_SSH_HOST }}:${{ env.REMOTE_BACKEND_PATH }}/
+
+      - name: Upload public web files to VPS
+        run: |
+          rsync -avz --delete \
+            --filter='protect laravel/' \
+            --filter='protect .env' \
+            --filter='protect uploads/' \
+            --filter='protect user-uploads/' \
+            --filter='protect storage' \
+            -e "ssh -i /tmp/vps_key -p ${{ secrets.GENXCHERRI_SSH_PORT }} -o StrictHostKeyChecking=no -o IdentitiesOnly=yes -o ConnectTimeout=30" \
+            ./deploy_public/ \
+            ${{ secrets.GENXCHERRI_SSH_USER }}@${{ secrets.GENXCHERRI_SSH_HOST }}:${{ env.REMOTE_PATH }}/
+
+      - name: Laravel production commands
+        run: |
+          ssh -i /tmp/vps_key \
+            -p "${{ secrets.GENXCHERRI_SSH_PORT }}" \
+            -o StrictHostKeyChecking=no \
+            -o IdentitiesOnly=yes \
+            -o BatchMode=yes \
+            -o ConnectTimeout=30 \
+            "${{ secrets.GENXCHERRI_SSH_USER }}@${{ secrets.GENXCHERRI_SSH_HOST }}" << 'EOF'
+              set -e
+
+              cd /home/admin/domains/nammabrand.digipartner.lk/public_html/laravel
+
+              if [ ! -f .env ]; then
+                echo "Missing .env file on server. Create it manually before first deploy."
+                echo "Required: APP_URL=https://nammabrand.digipartner.lk and APP_SPLIT_DOCROOT=true"
+                exit 1
+              fi
+
+              mkdir -p storage/app/public storage/framework/cache storage/framework/sessions storage/framework/views storage/logs bootstrap/cache custom_views
+              mkdir -p /home/admin/domains/nammabrand.digipartner.lk/public_html/uploads
+
+              chmod -R 775 storage bootstrap/cache
+              chmod -R 775 /home/admin/domains/nammabrand.digipartner.lk/public_html/uploads || true
+
+              export COMPOSER_ALLOW_SUPERUSER=1
+
+              composer install --no-dev --prefer-dist --optimize-autoloader --no-interaction --no-progress --ignore-platform-req=php
+
+              php artisan migrate --force
+              php artisan optimize:clear
+              php artisan module:publish || true
+              php artisan storage:link || true
+              php artisan config:cache
+              php artisan route:cache || true
+              php artisan view:cache
+
+              php -r "if(function_exists('opcache_reset')) opcache_reset();"
+
+              cd /home/admin/domains/nammabrand.digipartner.lk/public_html
+              ln -sfn laravel/public/storage storage
+              ln -sfn laravel/public/user-uploads user-uploads
+              ls -la storage user-uploads || true
+
+              chmod -R 775 /home/admin/domains/nammabrand.digipartner.lk/public_html/laravel/storage /home/admin/domains/nammabrand.digipartner.lk/public_html/laravel/bootstrap/cache
+              chown -R admin:admin /home/admin/domains/nammabrand.digipartner.lk/public_html/laravel || true
+              chown -R admin:admin /home/admin/domains/nammabrand.digipartner.lk/public_html/uploads || true
+
+              echo "NammaBrand VPS deployment completed successfully"
+          EOF
