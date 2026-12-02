@@ -176,22 +176,28 @@ jobs:
             mkdir -p storage/framework/{cache,sessions,views}
             mkdir -p bootstrap/cache
             chmod -R 755 storage bootstrap/cache || true
-            # Check PHP extensions
-            REQUIRED="mbstring intl bcmath curl dom fileinfo gd json openssl pdo pdo_mysql tokenizer xml sodium"
+            # Check PHP extensions (sodium is optional — sodium_compat polyfills it)
+            REQUIRED="mbstring intl bcmath curl dom fileinfo gd json openssl pdo pdo_mysql tokenizer xml"
             MISSING=""
             for ext in $REQUIRED; do php -m | grep -qi "^$ext$" || MISSING="$MISSING $ext"; done
             if [ -n "$MISSING" ]; then
               echo "❌ Missing PHP extensions:$MISSING"
               exit 1
             fi
+            php -m | grep -qi "^sodium$" || echo "Note: sodium not loaded; using sodium_compat"
+            mkdir -p storage/app/public custom_views
             # Install composer if missing
             if ! command -v composer >/dev/null 2>&1; then
               php -r "copy('https://getcomposer.org/installer', 'composer-setup.php');"
-              php composer-setup.php --install-dir=$HOME/bin --filename=composer
+              mkdir -p "$HOME/bin"
+              php composer-setup.php --install-dir="$HOME/bin" --filename=composer
               rm composer-setup.php
               export PATH="$HOME/bin:$PATH"
             fi
-            composer install --no-dev --prefer-dist --optimize-autoloader --no-interaction --no-progress
+            export COMPOSER_ALLOW_SUPERUSER=1
+            # Hostinger disables proc_open, so Composer cannot run artisan scripts.
+            composer install --no-dev --prefer-dist --optimize-autoloader --no-interaction --no-progress --no-scripts --ignore-platform-req=php
+            php artisan package:discover --ansi
             # Clear & rebuild caches
             php artisan optimize:clear || true
             # Publish module assets and migrations
