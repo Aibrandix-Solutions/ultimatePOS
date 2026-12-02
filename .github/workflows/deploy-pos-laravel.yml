@@ -15,8 +15,8 @@ jobs:
     timeout-minutes: 90
 
     env:
-      REMOTE_PATH: /home/admin/domains/nammabrand.digipartner.lk/public_html
-      REMOTE_BACKEND_PATH: /home/admin/domains/nammabrand.digipartner.lk/public_html/laravel
+      REMOTE_PATH: /home/admin/domains/nammabrand.digierp.cloud/public_html
+      REMOTE_BACKEND_PATH: /home/admin/domains/nammabrand.digierp.cloud/public_html/laravel
 
     steps:
       - name: Checkout branch
@@ -154,19 +154,19 @@ jobs:
             "${{ secrets.GENXCHERRI_SSH_USER }}@${{ secrets.GENXCHERRI_SSH_HOST }}" << 'EOF'
               set -e
 
-              cd /home/admin/domains/nammabrand.digipartner.lk/public_html/laravel
+              cd /home/admin/domains/nammabrand.digierp.cloud/public_html/laravel
 
               if [ ! -f .env ]; then
                 echo "Missing .env file on server. Create it manually before first deploy."
-                echo "Required: APP_URL=https://nammabrand.digipartner.lk and APP_SPLIT_DOCROOT=true"
+                echo "Required: APP_URL=https://nammabrand.digierp.cloud and APP_SPLIT_DOCROOT=true"
                 exit 1
               fi
 
               mkdir -p storage/app/public storage/framework/cache storage/framework/sessions storage/framework/views storage/logs bootstrap/cache custom_views
-              mkdir -p /home/admin/domains/nammabrand.digipartner.lk/public_html/uploads
+              mkdir -p /home/admin/domains/nammabrand.digierp.cloud/public_html/uploads
 
               chmod -R 775 storage bootstrap/cache
-              chmod -R 775 /home/admin/domains/nammabrand.digipartner.lk/public_html/uploads || true
+              chmod -R 775 /home/admin/domains/nammabrand.digierp.cloud/public_html/uploads || true
 
               export COMPOSER_ALLOW_SUPERUSER=1
 
@@ -182,14 +182,14 @@ jobs:
 
               php -r "if(function_exists('opcache_reset')) opcache_reset();"
 
-              cd /home/admin/domains/nammabrand.digipartner.lk/public_html
+              cd /home/admin/domains/nammabrand.digierp.cloud/public_html
               ln -sfn laravel/public/storage storage
               ln -sfn laravel/public/user-uploads user-uploads
               ls -la storage user-uploads || true
 
-              chmod -R 775 /home/admin/domains/nammabrand.digipartner.lk/public_html/laravel/storage /home/admin/domains/nammabrand.digipartner.lk/public_html/laravel/bootstrap/cache
-              chown -R admin:admin /home/admin/domains/nammabrand.digipartner.lk/public_html/laravel || true
-              chown -R admin:admin /home/admin/domains/nammabrand.digipartner.lk/public_html/uploads || true
+              chmod -R 775 /home/admin/domains/nammabrand.digierp.cloud/public_html/laravel/storage /home/admin/domains/nammabrand.digierp.cloud/public_html/laravel/bootstrap/cache
+              chown -R admin:admin /home/admin/domains/nammabrand.digierp.cloud/public_html/laravel || true
+              chown -R admin:admin /home/admin/domains/nammabrand.digierp.cloud/public_html/uploads || true
 
               echo "NammaBrand VPS deployment completed successfully"
           EOF
