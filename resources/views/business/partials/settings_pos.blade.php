@@ -118,6 +118,20 @@
                 <div class="checkbox">
                 <br>
                   <label>
+                    {!! Form::checkbox('pos_settings[enable_ebill_sms]', 1,
+                        !empty($pos_settings['enable_ebill_sms']) ? 1 : 0,
+                                        [ 'class' => 'input-icheck']) !!} {{ __( 'lang_v1.enable_ebill_sms' ) }}
+                  </label>
+                  @show_tooltip(__('lang_v1.enable_ebill_sms_help'))
+                </div>
+            </div>
+        </div>
+
+        <div class="col-sm-4">
+            <div class="form-group">
+                <div class="checkbox">
+                <br>
+                  <label>
                     {!! Form::checkbox('pos_settings[disable_draft]', 1,  
                         $pos_settings['disable_draft'] , 
                                         [ 'class' => 'input-icheck']) !!} {{ __( 'lang_v1.disable_draft' ) }}

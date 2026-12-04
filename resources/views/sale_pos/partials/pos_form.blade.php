@@ -16,6 +16,10 @@
 				value="{{ !empty($exchange_data) ? data_get($exchange_data, 'customer.balance', '') : data_get($walk_in_customer, 'balance', '') }}" >
 				<input type="hidden" id="default_customer_address" 
 				value="{{ !empty($exchange_data) ? data_get($exchange_data, 'customer.shipping_address', '') : data_get($walk_in_customer, 'shipping_address', '') }}" >
+				<input type="hidden" id="default_customer_mobile"
+				value="{{ !empty($exchange_data) ? data_get($exchange_data, 'customer.mobile', '') : data_get($walk_in_customer, 'mobile', '') }}" >
+				<input type="hidden" id="current_customer_mobile"
+				value="{{ !empty($exchange_data) ? data_get($exchange_data, 'customer.mobile', '') : data_get($walk_in_customer, 'mobile', '') }}" >
 				@if(!empty($walk_in_customer['price_calculation_type']) && $walk_in_customer['price_calculation_type'] == 'selling_price_group')
 					<input type="hidden" id="default_selling_price_group" 
 				value="{{ $walk_in_customer['selling_price_group_id'] ?? ''}}" >

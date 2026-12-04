@@ -13,6 +13,7 @@ use App\System;
 use Config;
 use Notification;
 use App\Contact;
+use App\Transaction;
 
 
 class NotificationUtil extends Util
@@ -96,6 +97,38 @@ class NotificationUtil extends Util
         }
 
         return $whatsapp_link;
+    }
+
+    /**
+     * Send POS E-Bill SMS with invoice summary and public invoice link.
+     */
+    public function sendEbillSms($business_id, $transaction, $mobile_number)
+    {
+        $mobile_number = trim((string) $mobile_number);
+        if ($mobile_number === '') {
+            throw new \Exception(__('lang_v1.ebill_sms_number_missing'));
+        }
+
+        $transaction = Transaction::where('business_id', $business_id)
+            ->with(['contact', 'payment_lines', 'location'])
+            ->findOrFail(is_object($transaction) ? $transaction->id : $transaction);
+
+        $business = Business::findOrFail($business_id);
+        $replaced = $this->replaceTags($business_id, [
+            'sms_body' => __('lang_v1.ebill_sms_body'),
+        ], $transaction);
+
+        $sent = $this->sendSms([
+            'sms_settings' => $business->sms_settings,
+            'mobile_number' => $mobile_number,
+            'sms_body' => $replaced['sms_body'],
+        ]);
+
+        if ($sent === false) {
+            throw new \Exception(__('lang_v1.ebill_sms_failed'));
+        }
+
+        $this->activityLog($transaction, 'sms_notification_sent', null, [], false, $business_id);
     }
 
     /**

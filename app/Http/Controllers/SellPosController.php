@@ -224,6 +224,7 @@ class SellPosController extends Controller
         //Shortcuts
         $shortcuts = json_decode($business_details->keyboard_shortcuts, true);
         $pos_settings = empty($business_details->pos_settings) ? $this->businessUtil->defaultPosSettings() : json_decode($business_details->pos_settings, true);
+        $pos_settings = array_merge($this->businessUtil->defaultPosSettings(), $pos_settings ?? []);
 
         $commsn_agnt_setting = $business_details->sales_cmsn_agnt;
         $commission_agent = [];
@@ -921,11 +922,20 @@ class SellPosController extends Controller
                     $print_invoice = false;
                 }
 
+                $skip_ebill_print = false;
+                $this->maybeSendEbillSms($request, $business_id, $transaction, $msg, $skip_ebill_print);
+                if ($skip_ebill_print) {
+                    $print_invoice = false;
+                }
+
                 if ($print_invoice) {
                     $receipt = $this->receiptContent($business_id, $input['location_id'], $transaction->id, null, false, true, $invoice_layout_id);
                 }
 
                 $output = ['success' => 1, 'msg' => $msg, 'receipt' => $receipt];
+                if ($skip_ebill_print) {
+                    $output['skip_print'] = true;
+                }
 
                 if (!empty($whatsapp_link)) {
                     $output['whatsapp_link'] = $whatsapp_link;
@@ -1357,6 +1367,7 @@ class SellPosController extends Controller
         $shortcuts = json_decode($business_details->keyboard_shortcuts, true);
 
         $pos_settings = empty($business_details->pos_settings) ? $this->businessUtil->defaultPosSettings() : json_decode($business_details->pos_settings, true);
+        $pos_settings = array_merge($this->businessUtil->defaultPosSettings(), $pos_settings ?? []);
 
         $commsn_agnt_setting = $business_details->sales_cmsn_agnt;
         $commission_agent = [];
@@ -1901,7 +1912,16 @@ class SellPosController extends Controller
                     $receipt = '';
                 }
 
+                $skip_ebill_print = false;
+                $this->maybeSendEbillSms($request, $business_id, $transaction, $msg, $skip_ebill_print);
+                if ($skip_ebill_print) {
+                    $receipt = '';
+                }
+
                 $output = ['success' => 1, 'msg' => $msg, 'receipt' => $receipt];
+                if ($skip_ebill_print) {
+                    $output['skip_print'] = true;
+                }
 
                 if (!empty($whatsapp_link)) {
                     $output['whatsapp_link'] = $whatsapp_link;
@@ -4027,5 +4047,52 @@ class SellPosController extends Controller
         ];
 
         return $payment_lines;
+    }
+
+    /**
+     * Send E-Bill SMS from POS Complete & SMS. Skips receipt print when requested.
+     */
+    private function maybeSendEbillSms(Request $request, $business_id, $transaction, &$msg, &$skip_print)
+    {
+        $skip_print = false;
+
+        if ((int) $request->input('send_ebill_sms') !== 1) {
+            return;
+        }
+
+        $business_details = $this->businessUtil->getDetails($business_id);
+        $pos_settings = empty($business_details->pos_settings)
+            ? $this->businessUtil->defaultPosSettings()
+            : json_decode($business_details->pos_settings, true);
+
+        if (empty($pos_settings['enable_ebill_sms'])) {
+            return;
+        }
+
+        $skip_print = true;
+
+        if (!empty($transaction->is_suspend) || ($transaction->status ?? '') !== 'final') {
+            return;
+        }
+
+        $mobile = trim((string) $request->input('ebill_mobile'));
+        if ($mobile === '') {
+            $transaction->loadMissing('contact');
+            $mobile = trim((string) optional($transaction->contact)->mobile);
+        }
+
+        if ($mobile === '') {
+            $msg .= ' ' . __('lang_v1.ebill_sms_number_missing');
+
+            return;
+        }
+
+        try {
+            $this->notificationUtil->sendEbillSms($business_id, $transaction, $mobile);
+            $msg .= ' ' . __('lang_v1.ebill_sms_sent');
+        } catch (\Exception $e) {
+            \Log::emergency('File:' . $e->getFile() . 'Line:' . $e->getLine() . 'Message:' . $e->getMessage());
+            $msg .= ' ' . __('lang_v1.ebill_sms_failed');
+        }
     }
 }

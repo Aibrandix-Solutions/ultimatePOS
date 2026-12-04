@@ -14,6 +14,10 @@
 				   value="{{ $walk_in_customer['name'] ?? '' }}" >
 				   <input type="hidden" id="default_customer_balance" 
 				   value="{{ $walk_in_customer['balance'] ?? '' }}" >
+				   <input type="hidden" id="default_customer_mobile"
+				   value="{{ $walk_in_customer['mobile'] ?? '' }}" >
+				   <input type="hidden" id="current_customer_mobile"
+				   value="{{ $transaction->contact->mobile ?? '' }}" >
 				   {!! Form::select('contact_id', 
 					   [$transaction->contact->id => $transaction->contact->name], $transaction->contact->id, ['class' => 'form-control mousetrap', 'id' => 'customer_id', 'placeholder' => 'Enter Customer name / phone', 'required', 'style' => 'width: 100%; border: none; padding: 12px 15px; font-size: 14px;']) !!}
 				<span class="input-group-btn">

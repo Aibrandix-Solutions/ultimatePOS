@@ -306,7 +306,19 @@
                 </div>
             </div>
             <div class="modal-footer" style="background: #f8f9fa; border-radius: 0 0 12px 12px; border-top: 1px solid rgba(22,17,96,0.1);">
+                @if(!empty($pos_settings['enable_ebill_sms']))
+                    <div class="text-left" style="float:left; max-width: 280px; margin-right: 12px;">
+                        {!! Form::hidden('send_ebill_sms', 0, ['id' => 'send_ebill_sms']) !!}
+                        {!! Form::label('ebill_mobile', __('lang_v1.ebill_sms_number') . ':', ['class' => 'control-label', 'style' => 'margin:0; font-size:12px;']) !!}
+                        {!! Form::text('ebill_mobile', null, ['class' => 'form-control input-sm', 'id' => 'ebill_mobile', 'placeholder' => '07XXXXXXXX', 'autocomplete' => 'off', 'data-error-msg' => __('lang_v1.ebill_sms_number_missing')]) !!}
+                    </div>
+                @endif
                 <button type="button" class="btn btn-default" data-dismiss="modal" style="background: #b0b0b0; color: #374151; border: 1px solid #e5e7eb; padding: 8px 20px; border-radius: 6px; font-weight: 500;">@lang('messages.close')</button>
+                @if(!empty($pos_settings['enable_ebill_sms']))
+                    <button type="button" class="btn btn-info" id="pos-save-sms" style="background: linear-gradient(135deg, #161160 0%, #3d3580 100%); border: none; color: #ffffff; padding: 8px 16px; border-radius: 6px; font-weight: 600;" title="@lang('lang_v1.complete_and_sms_help')">
+                        <i class="fas fa-sms"></i> @lang('lang_v1.complete_and_sms')
+                    </button>
+                @endif
                 <button type="submit" class="btn btn-primary" id="pos-save" style="background: linear-gradient(135deg, #28b77b 0%, #20a16b 100%); border: 1px solid rgba(40,183,123,0.2); color: #ffffff; border: none; padding: 8px 20px; border-radius: 6px; font-weight: 600;">@lang('sale.complete_payment')</button>
             </div>
         </div><!-- /.modal-content -->

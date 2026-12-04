@@ -198,6 +198,10 @@ $(document).ready(function () {
     });
     $('#customer_id').on('select2:select', function (e) {
         var data = e.params.data;
+        if ($('#current_customer_mobile').length) {
+            $('#current_customer_mobile').val(data.mobile || '');
+        }
+        fillEbillMobileFromCustomer(true);
         if (data.pay_term_number) {
             $('input#pay_term_number').val(data.pay_term_number);
         } else {
@@ -786,6 +790,7 @@ $(document).ready(function () {
     // Installment plan: toggle fields whenever payment modal opens
     $('#modal_payment').on('shown.bs.modal', function () {
         try {
+            fillEbillMobileFromCustomer(false);
             toggle_installment_plan_fields();
         } catch (err) {
             // ignore
@@ -1214,7 +1219,8 @@ $(document).ready(function () {
                 // gesture. On Android Chrome, opening it later from inside
                 // the AJAX success callback is blocked as a popup. Returns
                 // null on desktop and acts as a no-op there.
-                var __posPrintWin = (typeof __preparePrintWindow === 'function')
+                var skipPrint = $('#send_ebill_sms').length && $('#send_ebill_sms').val() == '1';
+                var __posPrintWin = (!skipPrint && typeof __preparePrintWindow === 'function')
                     ? __preparePrintWindow()
                     : null;
 
@@ -1246,8 +1252,12 @@ $(document).ready(function () {
                                 );
                             }
 
-                            //Check if enabled or not
-                            if (result.receipt.is_enabled) {
+                            //Check if enabled or not. Complete & SMS skips print.
+                            if (result.skip_print || skipPrint) {
+                                if (__posPrintWin) {
+                                    try { __posPrintWin.close(); } catch (e) { /* ignore */ }
+                                }
+                            } else if (result.receipt && result.receipt.is_enabled) {
                                 pos_print(result.receipt, __posPrintWin);
                             } else if (__posPrintWin) {
                                 try { __posPrintWin.close(); } catch (e) { /* ignore */ }
@@ -2043,9 +2053,62 @@ $(document).ready(function () {
     set_search_fields();
 });
 
+function getSelectedCustomerMobile() {
+    var selected = [];
+    try {
+        selected = $('#customer_id').select2('data') || [];
+    } catch (e) {
+        selected = [];
+    }
+    if (selected[0] && selected[0].mobile) {
+        return selected[0].mobile;
+    }
+    if ($('#customer_id').val() == $('#default_customer_id').val()) {
+        return $('#default_customer_mobile').val() || '';
+    }
+    return $('#current_customer_mobile').val() || '';
+}
+
+function fillEbillMobileFromCustomer(force) {
+    if (!$('#ebill_mobile').length) {
+        return;
+    }
+    var mobile = getSelectedCustomerMobile();
+    if (force || !$('#ebill_mobile').val()) {
+        $('#ebill_mobile').val(mobile);
+    }
+}
+
+$(document).on('click', '#pos-save-sms', function (e) {
+    e.preventDefault();
+    if (!$('#ebill_mobile').length) {
+        return false;
+    }
+    fillEbillMobileFromCustomer(false);
+    var num = ($('#ebill_mobile').val() || '').trim();
+    if (!num) {
+        var msg = ($('#ebill_mobile').data('error-msg')) || LANG.ebill_sms_number_missing || 'Enter a mobile number to send the E-Bill SMS.';
+        if (typeof toastr !== 'undefined') {
+            toastr.warning(msg);
+        } else {
+            alert(msg);
+        }
+        $('#ebill_mobile').focus();
+        return false;
+    }
+    $('#send_ebill_sms').val(1);
+    $('#pos-save').data('from-sms', true);
+    $('#pos-save').trigger('click');
+});
+
 // Block partial payments for Walk-In Customer
 $(document).on('click', '#pos-save', function (e) {
     try {
+        if (!$('#pos-save').data('from-sms')) {
+            $('#send_ebill_sms').val(0);
+        }
+        $('#pos-save').data('from-sms', false);
+
         // Ensure latest balance is calculated (user may not blur the amount field)
         try {
             calculate_balance_due();
@@ -3712,6 +3775,7 @@ function updateRedeemedAmount(argument) {
 }
 
 $(document).on('change', 'select#customer_id', function () {
+    fillEbillMobileFromCustomer(true);
     var default_customer_id = $('#default_customer_id').val();
     if ($(this).val() == default_customer_id) {
         //Disable reward points for walkin customers
@@ -3970,12 +4034,14 @@ function disable_pos_form_actions() {
 
     $('div.pos-processing').show();
     $('#pos-save').attr('disabled', 'true');
+    $('#pos-save-sms').attr('disabled', 'true');
     $('div.pos-form-actions').find('button').attr('disabled', 'true');
 }
 
 function enable_pos_form_actions() {
     $('div.pos-processing').hide();
     $('#pos-save').removeAttr('disabled');
+    $('#pos-save-sms').removeAttr('disabled');
     $('div.pos-form-actions').find('button').removeAttr('disabled');
 
     // Always clear express lock when actions are re-enabled
@@ -4424,6 +4490,10 @@ function submitQuickContactForm(form) {
                 $('select#customer_id')
                     .val(result.data.id)
                     .trigger('change');
+                if ($('#current_customer_mobile').length) {
+                    $('#current_customer_mobile').val(result.data.mobile || '');
+                }
+                fillEbillMobileFromCustomer(true);
                 $('div.contact_modal').modal('hide');
                 update_shipping_address(result.data)
                 toastr.success(result.msg);
