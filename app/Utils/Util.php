@@ -459,6 +459,83 @@ class Util
     }
 
     /**
+     * Send SMS via SMSlenz (https://smslenz.lk/api/send-sms).
+     */
+    private function sendSmsViaSmslenz($data)
+    {
+        $sms_settings = $data['sms_settings'];
+        $url = ! empty($sms_settings['smslenz_url']) ? $sms_settings['smslenz_url'] : 'https://smslenz.lk/api/send-sms';
+        $user_id = $sms_settings['smslenz_user_id'] ?? '';
+        $api_key = $sms_settings['smslenz_api_key'] ?? '';
+        $use_demo = ! empty($sms_settings['smslenz_use_demo']) && $sms_settings['smslenz_use_demo'] != '0';
+        $sender_id = $use_demo
+            ? 'SMSlenzDEMO'
+            : ($sms_settings['smslenz_sender_id'] ?? '');
+
+        if (empty($user_id) || empty($api_key) || empty($sender_id)) {
+            return false;
+        }
+
+        $numbers = explode(',', trim($data['mobile_number']));
+        $client = new Client(['timeout' => 30]);
+        $last_decoded = null;
+
+        foreach ($numbers as $number) {
+            $contact = $this->formatSmslenzContact($number);
+            if ($contact === '') {
+                continue;
+            }
+
+            $response = $client->post($url, [
+                'form_params' => [
+                    'user_id' => $user_id,
+                    'api_key' => $api_key,
+                    'sender_id' => $sender_id,
+                    'contact' => $contact,
+                    'message' => $data['sms_body'],
+                ],
+            ]);
+
+            $last_decoded = json_decode((string) $response->getBody(), true);
+            if (empty($last_decoded['success'])) {
+                throw new \Exception($last_decoded['message'] ?? 'SMS sending failed');
+            }
+        }
+
+        return $last_decoded;
+    }
+
+    /**
+     * SMSlenz expects numbers like +947XXXXXXXX.
+     */
+    private function formatSmslenzContact($number)
+    {
+        $number = preg_replace('/\s+/', '', (string) $number);
+        if ($number === '') {
+            return '';
+        }
+
+        if (strpos($number, '+') === 0) {
+            return $number;
+        }
+
+        $digits = preg_replace('/\D+/', '', $number);
+        if ($digits === '') {
+            return '';
+        }
+
+        if (strpos($digits, '94') === 0) {
+            return '+' . $digits;
+        }
+
+        if (strpos($digits, '0') === 0) {
+            return '+94' . substr($digits, 1);
+        }
+
+        return '+' . $digits;
+    }
+
+    /**
      * Sends SMS notification.
      *
      * @param  array  $data
@@ -476,6 +553,10 @@ class Util
 
         if ($sms_service == 'twilio') {
             return $this->sendSmsViaTwilio($data);
+        }
+
+        if ($sms_service == 'smslenz') {
+            return $this->sendSmsViaSmslenz($data);
         }
 
         $request_data = [

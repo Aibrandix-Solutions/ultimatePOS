@@ -3,14 +3,54 @@
 @endphp
 
 @php
-    $sms_service = isset($sms_settings['sms_service']) ? $sms_settings['sms_service'] : 'other';
+    $sms_service = $sms_settings['sms_service'] ?? (!empty($sms_settings['url']) ? 'other' : 'smslenz');
 @endphp
 <div class="pos-tab-content">
     <div class="row">
         <div class="col-xs-3">
             <div class="form-group">
                 {!! Form::label('sms_service', __('lang_v1.sms_service') . ':') !!}
-                {!! Form::select('sms_settings[sms_service]', ['nexmo' => 'Nexmo', 'twilio' => 'Twilio', 'other' => __('lang_v1.other')], $sms_service , ['class' => 'form-control', 'id' => 'sms_service']) !!}
+                {!! Form::select('sms_settings[sms_service]', ['smslenz' => 'SMSlenz', 'nexmo' => 'Nexmo', 'twilio' => 'Twilio', 'other' => __('lang_v1.other')], $sms_service , ['class' => 'form-control', 'id' => 'sms_service']) !!}
+            </div>
+        </div>
+    </div>
+    <div class="row sms_service_settings @if($sms_service != 'smslenz') hide @endif" data-service="smslenz">
+        <div class="col-xs-6">
+            <div class="form-group">
+                {!! Form::label('smslenz_url', 'URL:') !!}
+                {!! Form::text('sms_settings[smslenz_url]', !empty($sms_settings['smslenz_url']) ? $sms_settings['smslenz_url'] : 'https://smslenz.lk/api/send-sms', ['class' => 'form-control', 'placeholder' => 'https://smslenz.lk/api/send-sms', 'id' => 'smslenz_url']) !!}
+            </div>
+        </div>
+        <div class="col-xs-3">
+            <div class="form-group">
+                {!! Form::label('smslenz_user_id', __('lang_v1.smslenz_user_id') . ':') !!}
+                {!! Form::text('sms_settings[smslenz_user_id]', $sms_settings['smslenz_user_id'] ?? null, ['class' => 'form-control', 'placeholder' => '2716', 'id' => 'smslenz_user_id']) !!}
+            </div>
+        </div>
+        <div class="col-xs-3">
+            <div class="form-group">
+                {!! Form::label('smslenz_sender_id', __('lang_v1.smslenz_sender_id') . ':') !!}
+                {!! Form::text('sms_settings[smslenz_sender_id]', $sms_settings['smslenz_sender_id'] ?? null, ['class' => 'form-control', 'placeholder' => 'AR RIJAL', 'id' => 'smslenz_sender_id']) !!}
+                <p class="help-block">@lang('lang_v1.smslenz_sender_id_help')</p>
+            </div>
+        </div>
+        <div class="col-xs-6">
+            <div class="form-group">
+                {!! Form::label('smslenz_api_key', __('lang_v1.smslenz_api_key') . ':') !!}
+                {!! Form::text('sms_settings[smslenz_api_key]', $sms_settings['smslenz_api_key'] ?? null, ['class' => 'form-control', 'placeholder' => __('lang_v1.smslenz_api_key'), 'id' => 'smslenz_api_key', 'autocomplete' => 'off']) !!}
+                <p class="help-block">@lang('lang_v1.smslenz_api_key_help')</p>
+            </div>
+        </div>
+        <div class="col-xs-6">
+            <div class="form-group">
+                <div class="checkbox" style="margin-top: 28px;">
+                    <label>
+                        {!! Form::hidden('sms_settings[smslenz_use_demo]', 0) !!}
+                        {!! Form::checkbox('sms_settings[smslenz_use_demo]', 1, !empty($sms_settings['smslenz_use_demo']), ['id' => 'smslenz_use_demo']) !!}
+                        @lang('lang_v1.smslenz_use_demo')
+                    </label>
+                </div>
+                <p class="help-block">@lang('lang_v1.smslenz_use_demo_help')</p>
             </div>
         </div>
     </div>
@@ -266,16 +306,18 @@
         </div>
         <div class="clearfix"></div>
         <hr>
+    </div>
+    <div class="row">
         <div class="col-md-8 col-xs-12">
             <div class="form-group">
                 <div class="input-group">
-                    {!! Form::text('test_number', null, ['class' => 'form-control','placeholder' => __('lang_v1.test_number'), 'id' => 'test_number']) !!}
+                    {!! Form::text('test_number', null, ['class' => 'form-control','placeholder' => __('lang_v1.test_number') . ' (+947XXXXXXXX)', 'id' => 'test_number']) !!}
                     <span class="input-group-btn">
                         <button type="button" class="btn btn-success pull-right" id="test_sms_btn">@lang('lang_v1.test_sms_configuration')</button>
                     </span>
                 </div>
+                <p class="help-block">@lang('lang_v1.smslenz_test_help')</p>
             </div>
         </div>
-
     </div>
 </div>
