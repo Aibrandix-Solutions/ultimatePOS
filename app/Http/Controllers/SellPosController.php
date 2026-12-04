@@ -922,10 +922,12 @@ class SellPosController extends Controller
                     $print_invoice = false;
                 }
 
-                $skip_ebill_print = false;
-                $this->maybeSendEbillSms($request, $business_id, $transaction, $msg, $skip_ebill_print);
-                if ($skip_ebill_print) {
+                $ebill = $this->maybeSendEbillSms($request, $business_id, $transaction);
+                if (!empty($ebill['skip_print'])) {
                     $print_invoice = false;
+                }
+                if (!empty($ebill['msg'])) {
+                    $msg .= ' ' . $ebill['msg'];
                 }
 
                 if ($print_invoice) {
@@ -933,9 +935,7 @@ class SellPosController extends Controller
                 }
 
                 $output = ['success' => 1, 'msg' => $msg, 'receipt' => $receipt];
-                if ($skip_ebill_print) {
-                    $output['skip_print'] = true;
-                }
+                $this->mergeEbillSmsOutput($output, $ebill);
 
                 if (!empty($whatsapp_link)) {
                     $output['whatsapp_link'] = $whatsapp_link;
@@ -1912,16 +1912,16 @@ class SellPosController extends Controller
                     $receipt = '';
                 }
 
-                $skip_ebill_print = false;
-                $this->maybeSendEbillSms($request, $business_id, $transaction, $msg, $skip_ebill_print);
-                if ($skip_ebill_print) {
+                $ebill = $this->maybeSendEbillSms($request, $business_id, $transaction);
+                if (!empty($ebill['skip_print'])) {
                     $receipt = '';
+                }
+                if (!empty($ebill['msg'])) {
+                    $msg .= ' ' . $ebill['msg'];
                 }
 
                 $output = ['success' => 1, 'msg' => $msg, 'receipt' => $receipt];
-                if ($skip_ebill_print) {
-                    $output['skip_print'] = true;
-                }
+                $this->mergeEbillSmsOutput($output, $ebill);
 
                 if (!empty($whatsapp_link)) {
                     $output['whatsapp_link'] = $whatsapp_link;
@@ -4052,27 +4052,36 @@ class SellPosController extends Controller
     /**
      * Send E-Bill SMS from POS Complete & SMS. Skips receipt print when requested.
      */
-    private function maybeSendEbillSms(Request $request, $business_id, $transaction, &$msg, &$skip_print)
+    private function maybeSendEbillSms(Request $request, $business_id, $transaction)
     {
-        $skip_print = false;
+        $result = [
+            'requested' => false,
+            'skip_print' => false,
+            'sent' => false,
+            'error' => null,
+            'msg' => '',
+        ];
 
-        if ((int) $request->input('send_ebill_sms') !== 1) {
-            return;
+        $send_flag = $request->input('send_ebill_sms');
+        if (!in_array((string) $send_flag, ['1', 'true', 'on'], true) && (int) $send_flag !== 1) {
+            return $result;
         }
 
         $business_details = $this->businessUtil->getDetails($business_id);
         $pos_settings = empty($business_details->pos_settings)
             ? $this->businessUtil->defaultPosSettings()
             : json_decode($business_details->pos_settings, true);
+        $pos_settings = array_merge($this->businessUtil->defaultPosSettings(), $pos_settings ?? []);
 
         if (empty($pos_settings['enable_ebill_sms'])) {
-            return;
+            return $result;
         }
 
-        $skip_print = true;
+        $result['requested'] = true;
+        $result['skip_print'] = true;
 
         if (!empty($transaction->is_suspend) || ($transaction->status ?? '') !== 'final') {
-            return;
+            return $result;
         }
 
         $mobile = trim((string) $request->input('ebill_mobile'));
@@ -4082,17 +4091,36 @@ class SellPosController extends Controller
         }
 
         if ($mobile === '') {
-            $msg .= ' ' . __('lang_v1.ebill_sms_number_missing');
+            $result['error'] = __('lang_v1.ebill_sms_number_missing');
+            $result['msg'] = $result['error'];
 
-            return;
+            return $result;
         }
 
         try {
             $this->notificationUtil->sendEbillSms($business_id, $transaction, $mobile);
-            $msg .= ' ' . __('lang_v1.ebill_sms_sent');
+            $result['sent'] = true;
+            $result['msg'] = __('lang_v1.ebill_sms_sent');
         } catch (\Exception $e) {
             \Log::emergency('File:' . $e->getFile() . 'Line:' . $e->getLine() . 'Message:' . $e->getMessage());
-            $msg .= ' ' . __('lang_v1.ebill_sms_failed');
+            $result['error'] = trim(__('lang_v1.ebill_sms_failed') . ': ' . $e->getMessage());
+            $result['msg'] = $result['error'];
+        }
+
+        return $result;
+    }
+
+    private function mergeEbillSmsOutput(array &$output, array $ebill)
+    {
+        if (!empty($ebill['skip_print'])) {
+            $output['skip_print'] = true;
+        }
+        if (!empty($ebill['sent'])) {
+            $output['ebill_sms_sent'] = true;
+            $output['ebill_sms_msg'] = $ebill['msg'] ?: __('lang_v1.ebill_sms_sent');
+        }
+        if (!empty($ebill['error'])) {
+            $output['ebill_sms_error'] = $ebill['error'];
         }
     }
 }

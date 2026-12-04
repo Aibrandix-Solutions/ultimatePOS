@@ -173,4 +173,5 @@ LANG = {
     'tax_number_already_exists' : 'This tax number already exists',
     'missing_skus' : 'Missing SKUs',
     'ebill_sms_number_missing': 'Enter a mobile number to send the E-Bill SMS.',
+    'ebill_sms_sent': 'E-Bill SMS sent successfully.',
 };

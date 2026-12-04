@@ -113,7 +113,7 @@ return [
     'complete_and_sms' => 'Complete & SMS',
     'complete_and_sms_help' => 'Complete the sale and send the E-Bill SMS. Does not open the print view.',
     'ebill_sms_number_missing' => 'Enter a mobile number to send the E-Bill SMS.',
-    'ebill_sms_sent' => 'E-Bill SMS sent.',
+    'ebill_sms_sent' => 'E-Bill SMS sent successfully.',
     'ebill_sms_failed' => 'E-Bill SMS failed',
     'ebill_sms_body' => '{business_name} E-Bill {invoice_number}. Total:{total_amount} Paid:{received_amount} Due:{due_amount}. View: {invoice_url}',
     'disable_discount' => 'Disable Discount',

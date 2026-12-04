@@ -1,6 +1,7 @@
 var global_brand_id = null;
 var global_p_category_id = null;
 var global_is_clear_local_storage = false;
+window.__pos_send_ebill_sms = false;
 
 // Enhanced empty state management - Global function
 function updateEmptyState() {
@@ -1219,13 +1220,21 @@ $(document).ready(function () {
                 // gesture. On Android Chrome, opening it later from inside
                 // the AJAX success callback is blocked as a popup. Returns
                 // null on desktop and acts as a no-op there.
-                var skipPrint = $('#send_ebill_sms').length && $('#send_ebill_sms').val() == '1';
+                var skipPrint = !!window.__pos_send_ebill_sms || ($('#send_ebill_sms').length && $('#send_ebill_sms').val() == '1');
                 var __posPrintWin = (!skipPrint && typeof __preparePrintWindow === 'function')
                     ? __preparePrintWindow()
                     : null;
 
+                if (window.__pos_send_ebill_sms) {
+                    $('#send_ebill_sms').val('1');
+                }
+
                 var data = $(form).serialize();
                 data = data + '&status=final';
+                if (window.__pos_send_ebill_sms) {
+                    var ebillMobile = ($('#ebill_mobile').val() || '').trim();
+                    data += '&send_ebill_sms=1&ebill_mobile=' + encodeURIComponent(ebillMobile);
+                }
                 var url = $(form).attr('action');
                 $.ajax({
                     method: 'POST',
@@ -1233,12 +1242,14 @@ $(document).ready(function () {
                     data: data,
                     dataType: 'json',
                     success: function (result) {
+                        window.__pos_send_ebill_sms = false;
                         if (result.success == 1) {
                             if (result.whatsapp_link) {
                                 window.open(result.whatsapp_link);
                             }
                             $('#modal_payment').modal('hide');
                             toastr.success(result.msg);
+                            showEbillSmsResult(result);
 
                             reset_pos_form();
 
@@ -1263,6 +1274,7 @@ $(document).ready(function () {
                                 try { __posPrintWin.close(); } catch (e) { /* ignore */ }
                             }
                         } else {
+                            window.__pos_send_ebill_sms = false;
                             if (__posPrintWin) {
                                 try { __posPrintWin.close(); } catch (e) { /* ignore */ }
                             }
@@ -1272,6 +1284,7 @@ $(document).ready(function () {
                         enable_pos_form_actions();
                     },
                     error: function () {
+                        window.__pos_send_ebill_sms = false;
                         if (__posPrintWin) {
                             try { __posPrintWin.close(); } catch (e) { /* ignore */ }
                         }
@@ -2079,35 +2092,75 @@ function fillEbillMobileFromCustomer(force) {
     }
 }
 
+function showEbillNumberAlert() {
+    var msg = ($('#ebill_mobile').data('error-msg')) || (LANG && LANG.ebill_sms_number_missing) || 'Enter a mobile number to send the E-Bill SMS.';
+    if (typeof swal === 'function') {
+        swal({ title: LANG.notice || 'Notice', text: msg, icon: 'warning' });
+    } else if (typeof toastr !== 'undefined') {
+        toastr.warning(msg);
+    } else {
+        alert(msg);
+    }
+}
+
+function showEbillSmsResult(result) {
+    if (!result) {
+        return;
+    }
+    if (result.ebill_sms_sent) {
+        var okMsg = result.ebill_sms_msg || (LANG && LANG.ebill_sms_sent) || 'E-Bill SMS sent successfully.';
+        if (typeof swal === 'function') {
+            swal({ text: okMsg, icon: 'success' });
+        } else if (typeof toastr !== 'undefined') {
+            toastr.success(okMsg);
+        } else {
+            alert(okMsg);
+        }
+        return;
+    }
+    if (result.ebill_sms_error) {
+        if (typeof swal === 'function') {
+            swal({ text: result.ebill_sms_error, icon: 'error' });
+        } else if (typeof toastr !== 'undefined') {
+            toastr.error(result.ebill_sms_error);
+        } else {
+            alert(result.ebill_sms_error);
+        }
+    }
+}
+
 $(document).on('click', '#pos-save-sms', function (e) {
     e.preventDefault();
+    e.stopPropagation();
     if (!$('#ebill_mobile').length) {
         return false;
     }
     fillEbillMobileFromCustomer(false);
-    var num = ($('#ebill_mobile').val() || '').trim();
+    var num = ($('#ebill_mobile').val() || '').replace(/\s+/g, '');
     if (!num) {
-        var msg = ($('#ebill_mobile').data('error-msg')) || LANG.ebill_sms_number_missing || 'Enter a mobile number to send the E-Bill SMS.';
-        if (typeof toastr !== 'undefined') {
-            toastr.warning(msg);
-        } else {
-            alert(msg);
-        }
+        showEbillNumberAlert();
         $('#ebill_mobile').focus();
         return false;
     }
-    $('#send_ebill_sms').val(1);
-    $('#pos-save').data('from-sms', true);
-    $('#pos-save').trigger('click');
+    window.__pos_send_ebill_sms = true;
+    $('#send_ebill_sms').val('1');
+    var saveBtn = document.getElementById('pos-save');
+    if (saveBtn) {
+        saveBtn.click();
+    } else if (typeof pos_form_obj !== 'undefined' && pos_form_obj && pos_form_obj.length) {
+        pos_form_obj.submit();
+    }
+    return false;
 });
 
 // Block partial payments for Walk-In Customer
 $(document).on('click', '#pos-save', function (e) {
     try {
-        if (!$('#pos-save').data('from-sms')) {
+        if (!window.__pos_send_ebill_sms) {
             $('#send_ebill_sms').val(0);
+        } else {
+            $('#send_ebill_sms').val('1');
         }
-        $('#pos-save').data('from-sms', false);
 
         // Ensure latest balance is calculated (user may not blur the amount field)
         try {

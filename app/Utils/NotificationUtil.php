@@ -114,18 +114,30 @@ class NotificationUtil extends Util
             ->findOrFail(is_object($transaction) ? $transaction->id : $transaction);
 
         $business = Business::findOrFail($business_id);
+        $sms_settings = $business->sms_settings;
+        if (is_string($sms_settings)) {
+            $decoded = json_decode($sms_settings, true);
+            $sms_settings = is_array($decoded) ? $decoded : [];
+        }
+        if (!is_array($sms_settings)) {
+            $sms_settings = [];
+        }
+        if (empty($sms_settings['sms_service']) && (!empty($sms_settings['smslenz_api_key']) || !empty($sms_settings['smslenz_user_id']))) {
+            $sms_settings['sms_service'] = 'smslenz';
+        }
+
         $replaced = $this->replaceTags($business_id, [
             'sms_body' => __('lang_v1.ebill_sms_body'),
         ], $transaction);
 
         $sent = $this->sendSms([
-            'sms_settings' => $business->sms_settings,
+            'sms_settings' => $sms_settings,
             'mobile_number' => $mobile_number,
             'sms_body' => $replaced['sms_body'],
         ]);
 
         if ($sent === false) {
-            throw new \Exception(__('lang_v1.ebill_sms_failed'));
+            throw new \Exception(__('lang_v1.sms_settings_incomplete'));
         }
 
         $this->activityLog($transaction, 'sms_notification_sent', null, [], false, $business_id);

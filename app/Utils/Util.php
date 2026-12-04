@@ -477,7 +477,7 @@ class Util
         }
 
         $numbers = explode(',', trim($data['mobile_number']));
-        $client = new Client(['timeout' => 30]);
+        $client = new Client(['timeout' => 30, 'http_errors' => false]);
         $last_decoded = null;
 
         foreach ($numbers as $number) {
@@ -496,10 +496,18 @@ class Util
                 ],
             ]);
 
-            $last_decoded = json_decode((string) $response->getBody(), true);
+            $body = (string) $response->getBody();
+            $last_decoded = json_decode($body, true);
+            if (!is_array($last_decoded)) {
+                throw new \Exception(trim($body) !== '' ? $body : 'SMS sending failed');
+            }
             if (empty($last_decoded['success'])) {
                 throw new \Exception($last_decoded['message'] ?? 'SMS sending failed');
             }
+        }
+
+        if ($last_decoded === null) {
+            throw new \Exception(__('lang_v1.ebill_sms_number_missing'));
         }
 
         return $last_decoded;
@@ -543,8 +551,22 @@ class Util
      */
     public function sendSms($data)
     {
-        $sms_settings = $data['sms_settings'];
+        $sms_settings = $data['sms_settings'] ?? [];
+        if (is_string($sms_settings)) {
+            $decoded = json_decode($sms_settings, true);
+            $sms_settings = is_array($decoded) ? $decoded : [];
+        }
+        if (!is_array($sms_settings)) {
+            $sms_settings = [];
+        }
+        $data['sms_settings'] = $sms_settings;
+
         $sms_service = isset($sms_settings['sms_service']) ? $sms_settings['sms_service'] : 'other';
+        if (!in_array($sms_service, ['nexmo', 'twilio', 'smslenz'], true)
+            && empty($sms_settings['url'])
+            && (!empty($sms_settings['smslenz_api_key']) || !empty($sms_settings['smslenz_user_id']))) {
+            $sms_service = 'smslenz';
+        }
         $parameter_type = isset($sms_settings['data_parameter_type']) ? $sms_settings['data_parameter_type'] : 'form-data';
 
         if ($sms_service == 'nexmo') {
