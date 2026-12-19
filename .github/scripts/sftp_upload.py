@@ -11,8 +11,9 @@ import paramiko
 
 SKIP_NAMES = {".env", ".git", ".github"}
 KEY_PATH = "/tmp/pos_ssh_key"
-CONNECT_TIMEOUT = 30
-RETRIES = 3
+CONNECT_TIMEOUT = 60
+RETRIES = 2
+HOSTINGER_PORT = 65002
 
 
 def load_key(path: str):
@@ -63,30 +64,51 @@ def upload(sftp: paramiko.SFTPClient, local_path: str, remote_path: str) -> None
     sftp.put(local_path, remote_path)
 
 
-def ipv4_addresses(host: str, port: int) -> list[str]:
-    infos = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)
+def validate_host(host: str) -> None:
+    lowered = host.lower().strip()
+    if lowered.startswith("http://") or lowered.startswith("https://"):
+        raise SystemExit(
+            "POS_SSH_HOST must be the SSH IP from hPanel → Advanced → SSH Access, "
+            "not a website URL (no http/https)."
+        )
+    if "hostingersite.com" in lowered:
+        raise SystemExit(
+            "POS_SSH_HOST is the website hostname (*.hostingersite.com). "
+            "That IP does not accept SSH/SFTP and GitHub will time out. "
+            "Set POS_SSH_HOST to the SSH IP shown in hPanel → Advanced → SSH Access."
+        )
+
+
+def targets(host: str, port: int) -> list[tuple[str, int, int]]:
+    """Return (ip, port, family) candidates."""
     seen = []
-    for info in infos:
-        ip = info[4][0]
-        if ip not in seen:
-            seen.append(ip)
-    if not seen:
-        raise SystemExit(f"No IPv4 address found for {host}")
-    return seen
+    out = []
+    for family in (socket.AF_INET, socket.AF_INET6):
+        try:
+            infos = socket.getaddrinfo(host, port, family, socket.SOCK_STREAM)
+        except socket.gaierror:
+            continue
+        for info in infos:
+            ip = info[4][0]
+            key = (ip, port, family)
+            if key not in seen:
+                seen.append(key)
+                out.append(key)
+    if not out:
+        raise SystemExit(f"Could not resolve POS_SSH_HOST for port {port}")
+    return out
 
 
 def open_sftp(host: str, port: int, user: str, pkey) -> tuple[paramiko.Transport, paramiko.SFTPClient]:
     last_error = None
-    ips = ipv4_addresses(host, port)
-    print(f"Resolved IPv4: {', '.join(ips)}  port={port}")
-
-    for attempt in range(1, RETRIES + 1):
-        for ip in ips:
-            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    for ip, try_port, family in targets(host, port):
+        for attempt in range(1, RETRIES + 1):
+            sock = socket.socket(family, socket.SOCK_STREAM)
             sock.settimeout(CONNECT_TIMEOUT)
             try:
-                print(f"TCP connect attempt {attempt}/{RETRIES} -> {ip}:{port}")
-                sock.connect((ip, port))
+                fam = "IPv4" if family == socket.AF_INET else "IPv6"
+                print(f"TCP {fam} attempt {attempt}/{RETRIES} port={try_port}")
+                sock.connect((ip, try_port))
                 transport = paramiko.Transport(sock)
                 transport.banner_timeout = CONNECT_TIMEOUT
                 transport.auth_timeout = CONNECT_TIMEOUT
@@ -103,37 +125,50 @@ def open_sftp(host: str, port: int, user: str, pkey) -> tuple[paramiko.Transport
                     sock.close()
                 except Exception:
                     pass
-        if attempt < RETRIES:
-            time.sleep(3)
+            if attempt < RETRIES:
+                time.sleep(2)
 
-    raise SystemExit(f"Unable to open SFTP after {RETRIES} attempts: {last_error}")
+    raise SystemExit(
+        "Unable to open SFTP: {0}. "
+        "POS_SSH_HOST must be the SSH IP from hPanel (not the website domain). "
+        "POS_SSH_PORT must be the SSH port (Hostinger shared is usually 65002, not 22).".format(
+            last_error
+        )
+    )
 
 
 def main() -> int:
     host = (os.environ.get("SSH_HOST") or "").strip()
     user = (os.environ.get("SSH_USER") or "").strip()
     port_raw = (os.environ.get("SSH_PORT") or "").strip()
-    port = int(port_raw) if port_raw else 22
     local_dir = os.environ["LOCAL_DIR"].rstrip("/")
     remote_dir = os.environ["REMOTE_DIR"].rstrip("/")
 
     if not host or not user:
-        raise SystemExit("SSH_HOST and SSH_USER are required")
+        raise SystemExit("POS_SSH_HOST and POS_SSH_USER are required")
+    validate_host(host)
     if not os.path.isdir(local_dir):
         raise SystemExit(f"Local directory missing: {local_dir}")
+
+    if port_raw:
+        port = int(port_raw)
+    else:
+        port = HOSTINGER_PORT
+        print("POS_SSH_PORT is empty; defaulting to 65002")
+
     if port == 22:
-        print("WARNING: SSH_PORT is 22. Hostinger shared SSH/SFTP is usually 65002.")
+        print("WARNING: POS_SSH_PORT is 22. Hostinger shared SSH/SFTP is usually 65002.")
 
     pkey = load_key(KEY_PATH)
     ports = [port]
-    if port == 22:
-        ports.append(65002)
+    if port != HOSTINGER_PORT:
+        ports.append(HOSTINGER_PORT)
 
     transport = None
     sftp = None
     last_error = None
     for try_port in ports:
-        print(f"Connecting SFTP user={user} host={host} port={try_port} -> {remote_dir}")
+        print(f"Connecting SFTP user={user} port={try_port} -> {remote_dir}")
         try:
             transport, sftp = open_sftp(host, try_port, user, pkey)
             break

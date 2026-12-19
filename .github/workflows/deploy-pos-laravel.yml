@@ -125,6 +125,27 @@ jobs:
       # wlixcc/SFTP-Deploy-Action passes the private key as a Docker argv and Hostinger
       # closes the session when that key contains a trailing newline. Paramiko SFTP uses
       # the key file and the SFTP subsystem (works with nologin).
+      - name: Check POS_SSH secret shape
+        env:
+          SSH_HOST: ${{ secrets.POS_SSH_HOST }}
+          SSH_PORT: ${{ secrets.POS_SSH_PORT }}
+        run: |
+          if [ -z "$SSH_HOST" ]; then
+            echo "::error::POS_SSH_HOST is empty"
+            exit 1
+          fi
+          case "$SSH_HOST" in
+            http*|https*|*hostingersite.com*)
+              echo "::error::POS_SSH_HOST must be the SSH IP from hPanel → Advanced → SSH Access, not the website URL (*.hostingersite.com)."
+              exit 1
+              ;;
+          esac
+          if [ -z "$SSH_PORT" ]; then
+            echo "::warning::POS_SSH_PORT is empty; upload will use 65002"
+          elif [ "$SSH_PORT" = "22" ]; then
+            echo "::warning::POS_SSH_PORT is 22. Hostinger shared SSH is usually 65002."
+          fi
+
       - name: Install Paramiko
         run: python3 -m pip install -q paramiko
 
