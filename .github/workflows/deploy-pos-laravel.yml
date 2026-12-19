@@ -19,12 +19,15 @@ jobs:
         run: |
           set -e
           printf '%s' "${{ secrets.ULTIMPOS_SSH_KEY }}" | tr -d '\r' > /tmp/ultimpos_key
+          # OpenSSH keys must end with a newline; strip extras first.
+          if [ -s /tmp/ultimpos_key ] && [ "$(tail -c1 /tmp/ultimpos_key | wc -l)" -eq 0 ]; then
+            echo >> /tmp/ultimpos_key
+          fi
           chmod 600 /tmp/ultimpos_key
           echo "Fingerprint (ED25519 expected):"
           ssh-keygen -lf /tmp/ultimpos_key
 
-      # Do not preflight with raw `ssh`/`sftp`: Hostinger closes nologin sessions
-      # (nologin missing, or "Connection closed" / exit 255). Uploads use SFTP-Deploy-Action.
+      # Hostinger nologin closes raw ssh/sftp sessions. Uploads use Paramiko SFTP.
 
       - name: Setup PHP (composer on runner)
         uses: shivammathur/setup-php@v2
@@ -119,32 +122,29 @@ jobs:
           $kernel->terminate($request, $response);
           PHP
 
-      # --- SFTP uploads ---
+      # wlixcc/SFTP-Deploy-Action passes the private key as a Docker argv and Hostinger
+      # closes the session when that key contains a trailing newline. Paramiko SFTP uses
+      # the key file and the SFTP subsystem (works with nologin).
+      - name: Install Paramiko
+        run: python3 -m pip install -q paramiko
+
       - name: Upload app via SFTP (to /laravel)
-        uses: wlixcc/SFTP-Deploy-Action@v1.2.4
-        with:
-          server: ${{ secrets.ULTIMPOS_SSH_HOST }}
-          port: ${{ secrets.ULTIMPOS_SSH_PORT }}
-          username: ${{ secrets.ULTIMPOS_SSH_USER }}
-          ssh_private_key: ${{ secrets.ULTIMPOS_SSH_KEY }}
-          local_path: "deploy_app/*"
-          # Website: https://forestgreen-meerkat-965140.hostingersite.com/
-          remote_path: "domains/forestgreen-meerkat-965140.hostingersite.com/public_html/laravel/"
-          delete_remote_files: false
-          sftp_only: true
+        env:
+          SSH_HOST: ${{ secrets.ULTIMPOS_SSH_HOST }}
+          SSH_PORT: ${{ secrets.ULTIMPOS_SSH_PORT }}
+          SSH_USER: ${{ secrets.ULTIMPOS_SSH_USER }}
+          LOCAL_DIR: deploy_app
+          REMOTE_DIR: domains/forestgreen-meerkat-965140.hostingersite.com/public_html/laravel
+        run: python3 .github/scripts/sftp_upload.py
 
       - name: Upload public via SFTP (to /)
-        uses: wlixcc/SFTP-Deploy-Action@v1.2.4
-        with:
-          server: ${{ secrets.ULTIMPOS_SSH_HOST }}
-          port: ${{ secrets.ULTIMPOS_SSH_PORT }}
-          username: ${{ secrets.ULTIMPOS_SSH_USER }}
-          ssh_private_key: ${{ secrets.ULTIMPOS_SSH_KEY }}
-          local_path: "deploy_public/*"
-          # Website: https://forestgreen-meerkat-965140.hostingersite.com/
-          remote_path: "domains/forestgreen-meerkat-965140.hostingersite.com/public_html/"
-          delete_remote_files: false
-          sftp_only: true
+        env:
+          SSH_HOST: ${{ secrets.ULTIMPOS_SSH_HOST }}
+          SSH_PORT: ${{ secrets.ULTIMPOS_SSH_PORT }}
+          SSH_USER: ${{ secrets.ULTIMPOS_SSH_USER }}
+          LOCAL_DIR: deploy_public
+          REMOTE_DIR: domains/forestgreen-meerkat-965140.hostingersite.com/public_html
+        run: python3 .github/scripts/sftp_upload.py
 
       # Remote artisan needs Hostinger SSH Access. If off: hPanel → Advanced → SSH Access → Enable.
       - name: SSH - artisan caches, migrate, storage link
