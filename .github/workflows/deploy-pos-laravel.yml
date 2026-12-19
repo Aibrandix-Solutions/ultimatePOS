@@ -23,35 +23,8 @@ jobs:
           echo "Fingerprint (ED25519 expected):"
           ssh-keygen -lf /tmp/ultimpos_key
 
-      # Hostinger SFTP works even when SSH Access (shell) is off.
-      # `ssh ... echo` then fails with: /sbin/nologin: No such file or directory
-      - name: SFTP preflight (connect & exit)
-        run: |
-          set -e
-          sftp -i /tmp/ultimpos_key \
-              -P "${{ secrets.ULTIMPOS_SSH_PORT }}" \
-              -o StrictHostKeyChecking=no \
-              -o IdentitiesOnly=yes \
-              -o BatchMode=yes \
-              -b - \
-              "${{ secrets.ULTIMPOS_SSH_USER }}@${{ secrets.ULTIMPOS_SSH_HOST }}" <<'EOF'
-          pwd
-          bye
-          EOF
-          echo "SFTP OK"
-
-      - name: Check SSH shell access
-        id: ssh_shell
-        continue-on-error: true
-        run: |
-          set -e
-          ssh -i /tmp/ultimpos_key \
-              -p "${{ secrets.ULTIMPOS_SSH_PORT }}" \
-              -o StrictHostKeyChecking=no \
-              -o IdentitiesOnly=yes \
-              -o BatchMode=yes \
-              "${{ secrets.ULTIMPOS_SSH_USER }}@${{ secrets.ULTIMPOS_SSH_HOST }}" \
-              '/bin/bash -lc "echo SSH_SHELL_OK"'
+      # Do not preflight with raw `ssh`/`sftp`: Hostinger closes nologin sessions
+      # (nologin missing, or "Connection closed" / exit 255). Uploads use SFTP-Deploy-Action.
 
       - name: Setup PHP (composer on runner)
         uses: shivammathur/setup-php@v2
@@ -175,7 +148,8 @@ jobs:
 
       # Remote artisan needs Hostinger SSH Access. If off: hPanel → Advanced → SSH Access → Enable.
       - name: SSH - artisan caches, migrate, storage link
-        if: steps.ssh_shell.outcome == 'success'
+        id: artisan_ssh
+        continue-on-error: true
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.ULTIMPOS_SSH_HOST }}
@@ -207,7 +181,7 @@ jobs:
             ln -sf ./laravel/public/user-uploads user-uploads
             ls -la user-uploads
 
-      - name: Warn if SSH shell is disabled
-        if: steps.ssh_shell.outcome != 'success'
+      - name: Warn if SSH artisan could not run
+        if: steps.artisan_ssh.outcome != 'success'
         run: |
-          echo "::warning::Hostinger SSH Access is disabled (nologin). Files were uploaded via SFTP and vendor was built on the runner. Enable SSH Access in hPanel → Advanced → SSH Access so migrate/cache/storage:link can run."
+          echo "::warning::Hostinger SSH Access is disabled or the session was closed (nologin / connection closed). Files were uploaded via SFTP and vendor was built on the runner. Enable SSH Access in hPanel → Advanced → SSH Access so migrate/cache/storage:link can run."
