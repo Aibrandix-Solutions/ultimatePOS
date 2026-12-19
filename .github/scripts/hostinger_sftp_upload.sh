@@ -97,17 +97,54 @@ if ! printf 'bye\n' | sftp -F "$HOME/.ssh/config" -b - hostinger >/tmp/sftp_auth
 fi
 echo "SFTP login OK as ${USER}"
 
+echo "Remote home layout:"
+printf 'pwd\nls\nbye\n' | sftp -F "$HOME/.ssh/config" -b - hostinger 2>&1 || true
+
+sftp_exists() {
+  printf 'cd %s\nbye\n' "$1" | sftp -q -F "$HOME/.ssh/config" -b - hostinger >/dev/null 2>&1
+}
+
+# Hostinger SFTP "mkdir Failure" usually means the directory already exists,
+# or the session is chrooted (home / public_html) so the long domains/... path is wrong.
+candidates=("$REMOTE")
+case "$REMOTE" in
+  */public_html/laravel)
+    candidates+=("public_html/laravel" "laravel")
+    ;;
+  */public_html)
+    candidates+=("public_html" ".")
+    ;;
+esac
+
+RESOLVED=""
+for cand in "${candidates[@]}"; do
+  echo "Trying remote path: ${cand}"
+  if sftp_exists "$cand"; then
+    RESOLVED="$cand"
+    echo "Using existing remote path: ${RESOLVED}"
+    break
+  fi
+done
+
+if [[ -z "$RESOLVED" ]]; then
+  RESOLVED="$REMOTE"
+  echo "No existing path matched; will create ${RESOLVED}"
+fi
+
 # -u user,  (empty password) stops lftp from assuming anonymous → runner@host.
+# mkdir -pf: Hostinger returns SSH_FX_FAILURE when the folder already exists.
 # Do not put -p/-l in connect-program; lftp appends those itself.
 lftp -u "${USER}," "sftp://${HOST}:${PORT}" <<EOF
 set sftp:auto-confirm yes
 set sftp:connect-program ssh -a -x -i ${KEY} -o IdentitiesOnly=yes -o PreferredAuthentications=publickey -o PasswordAuthentication=no -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=${HOME}/.ssh/known_hosts
 set net:timeout 30
 set net:max-retries 3
+set cmd:fail-exit no
+mkdir -pf ${RESOLVED}
+cd ${RESOLVED}
+pwd
 set cmd:fail-exit yes
-mkdir -p ${REMOTE}
 lcd ${LOCAL}
-cd ${REMOTE}
 mirror -R --parallel=3 --exclude-glob .env --exclude-glob .git --exclude-glob .github
 bye
 EOF
