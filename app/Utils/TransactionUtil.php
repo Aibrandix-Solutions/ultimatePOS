@@ -5831,12 +5831,9 @@ class TransactionUtil extends Util
             $types[] = 'opening_balance';
         }
 
+        // Do not join sell lines or sell-returns here. Those joins multiply rows and
+        // force GROUP BY, which makes DataTables COUNT wrap the full year of sales.
         $sells = Transaction::leftJoin('contacts', 'transactions.contact_id', '=', 'contacts.id')
-            // ->leftJoin('transaction_payments as tp', 'transactions.id', '=', 'tp.transaction_id')
-            ->leftJoin('transaction_sell_lines as tsl', function ($join) {
-                $join->on('transactions.id', '=', 'tsl.transaction_id')
-                    ->whereNull('tsl.parent_sell_line_id');
-            })
             ->leftJoin('users as u', 'transactions.created_by', '=', 'u.id')
             ->leftJoin('users as ss', 'transactions.res_waiter_id', '=', 'ss.id')
             ->leftJoin('users as dp', 'transactions.delivery_person', '=', 'dp.id')
@@ -5846,12 +5843,6 @@ class TransactionUtil extends Util
                 'transactions.location_id',
                 '=',
                 'bl.id'
-            )
-            ->leftJoin(
-                'transactions AS SR',
-                'transactions.id',
-                '=',
-                'SR.return_parent_id'
             )
             ->leftJoin(
                 'types_of_services AS tos',
@@ -5902,20 +5893,18 @@ class TransactionUtil extends Util
                 'transactions.custom_field_4',
                 DB::raw('DATE_FORMAT(transactions.transaction_date, "%Y/%m/%d") as sale_date'),
                 DB::raw("CONCAT(COALESCE(u.surname, ''),' ',COALESCE(u.first_name, ''),' ',COALESCE(u.last_name,'')) as added_by"),
-                DB::raw('COALESCE((SELECT SUM(IF(TP.is_return = 1,-1*TP.amount,TP.amount)) FROM transaction_payments AS TP WHERE
-                    TP.transaction_id=transactions.id), 0) as total_paid'),
+                DB::raw('COALESCE((SELECT SUM(IF(TP.is_return = 1,-1*TP.amount,TP.amount)) FROM transaction_payments AS TP WHERE TP.transaction_id=transactions.id), 0) as total_paid'),
                 'bl.name as business_location',
-                DB::raw('COUNT(SR.id) as return_exists'),
-                DB::raw('(SELECT SUM(TP2.amount) FROM transaction_payments AS TP2 WHERE
-                    TP2.transaction_id=SR.id ) as return_paid'),
-                DB::raw('COALESCE(SR.final_total, 0) as amount_return'),
-                'SR.id as return_transaction_id',
+                DB::raw('(SELECT COUNT(SR.id) FROM transactions AS SR WHERE SR.return_parent_id = transactions.id) as return_exists'),
+                DB::raw('(SELECT COALESCE(SUM(TP2.amount), 0) FROM transaction_payments AS TP2 INNER JOIN transactions AS SR ON TP2.transaction_id = SR.id WHERE SR.return_parent_id = transactions.id) as return_paid'),
+                DB::raw('(SELECT COALESCE(SUM(SR.final_total), 0) FROM transactions AS SR WHERE SR.return_parent_id = transactions.id) as amount_return'),
+                DB::raw('(SELECT SR.id FROM transactions AS SR WHERE SR.return_parent_id = transactions.id LIMIT 1) as return_transaction_id'),
                 'tos.name as types_of_service_name',
                 'transactions.service_custom_field_1',
-                DB::raw('COUNT( DISTINCT tsl.id) as total_items'),
+                DB::raw('(SELECT COUNT(tsl.id) FROM transaction_sell_lines AS tsl WHERE tsl.transaction_id = transactions.id AND tsl.parent_sell_line_id IS NULL) as total_items'),
                 DB::raw("CONCAT(COALESCE(ss.surname, ''),' ',COALESCE(ss.first_name, ''),' ',COALESCE(ss.last_name,'')) as waiter"),
                 'tables.name as table_name',
-                DB::raw('SUM(tsl.quantity - tsl.so_quantity_invoiced) as so_qty_remaining'),
+                DB::raw('(SELECT COALESCE(SUM(tsl.quantity - tsl.so_quantity_invoiced), 0) FROM transaction_sell_lines AS tsl WHERE tsl.transaction_id = transactions.id AND tsl.parent_sell_line_id IS NULL) as so_qty_remaining'),
                 'transactions.is_export',
                 DB::raw("CONCAT(COALESCE(dp.surname, ''),' ',COALESCE(dp.first_name, ''),' ',COALESCE(dp.last_name,'')) as delivery_person"),
                 'transactions.due_date'

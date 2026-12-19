@@ -328,7 +328,11 @@ class SellController extends Controller
                 $sells->where('transactions.delivery_person', request()->input('delivery_person'));
             }
 
-            $sells->groupBy('transactions.id');
+            // GROUP BY is only required when HAVING is used. It makes DataTables COUNT
+            // wrap the full result set and hang on Hostinger shared hosting.
+            if (!empty(request()->input('for_dashboard_sales_order'))) {
+                $sells->groupBy('transactions.id');
+            }
 
             if (!empty(request()->suspended)) {
                 $transaction_sub_type = request()->get('transaction_sub_type');
@@ -739,6 +743,7 @@ class SellController extends Controller
 
             try {
                 return $datatable->rawColumns($rawColumns)
+                    ->skipTotalRecords()
                     ->make(true);
             } catch (\Throwable $e) {
                 \Log::error('sell_table ajax failed: ' . $e->getMessage(), ['exception' => $e]);

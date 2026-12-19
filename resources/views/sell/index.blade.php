@@ -235,6 +235,7 @@
                 ],
                 "ajax": {
                     "url": "/sells",
+                    "timeout": 60000,
                     "error": function(xhr, error, thrown) {
                         if (__dt_is_aborted(xhr, error)) {
                             return;
