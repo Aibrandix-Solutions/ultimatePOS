@@ -23,16 +23,48 @@ jobs:
           echo "Fingerprint (ED25519 expected):"
           ssh-keygen -lf /tmp/ultimpos_key
 
-      - name: SSH preflight (connect & exit)
+      # Hostinger SFTP works even when SSH Access (shell) is off.
+      # `ssh ... echo` then fails with: /sbin/nologin: No such file or directory
+      - name: SFTP preflight (connect & exit)
         run: |
-          # Note: ULTIMPOS_SSH_HOST is your server SSH/SFTP host (often an IP/hosting hostname),
-          # not the website URL (forestgreen-meerkat-965140.hostingersite.com ).
+          set -e
+          sftp -i /tmp/ultimpos_key \
+              -P "${{ secrets.ULTIMPOS_SSH_PORT }}" \
+              -o StrictHostKeyChecking=no \
+              -o IdentitiesOnly=yes \
+              -o BatchMode=yes \
+              -b - \
+              "${{ secrets.ULTIMPOS_SSH_USER }}@${{ secrets.ULTIMPOS_SSH_HOST }}" <<'EOF'
+          pwd
+          bye
+          EOF
+          echo "SFTP OK"
+
+      - name: Check SSH shell access
+        id: ssh_shell
+        continue-on-error: true
+        run: |
+          set -e
           ssh -i /tmp/ultimpos_key \
               -p "${{ secrets.ULTIMPOS_SSH_PORT }}" \
               -o StrictHostKeyChecking=no \
               -o IdentitiesOnly=yes \
+              -o BatchMode=yes \
               "${{ secrets.ULTIMPOS_SSH_USER }}@${{ secrets.ULTIMPOS_SSH_HOST }}" \
-              "echo SSH OK: \$(whoami) on \$(hostname)"
+              '/bin/bash -lc "echo SSH_SHELL_OK"'
+
+      - name: Setup PHP (composer on runner)
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.2"
+          extensions: mbstring, xml, bcmath, gd, zip, curl, intl, pdo_mysql
+          coverage: none
+          tools: composer
+
+      - name: Composer install
+        run: |
+          composer install --no-dev --prefer-dist --optimize-autoloader --no-interaction --no-progress --ignore-platform-req=php --no-scripts
+          php artisan package:discover --ansi || true
 
       # --- Build assets (NPM) ---
       - name: Install Node.js
@@ -55,8 +87,10 @@ jobs:
           rm -rf deploy_app deploy_public
           mkdir -p deploy_app deploy_public
 
-          # Core app (NO vendor, NO public)
+          # Core app (NO public). Vendor is built on the runner so Hostinger nologin/proc_open cannot block composer.
           cp -r app bootstrap config database routes artisan composer.json composer.lock phpunit.xml .htaccess Modules deploy_app/ 2>/dev/null || true
+          if [ -d vendor ]; then rsync -a vendor/ deploy_app/vendor/; fi
+          mkdir -p deploy_app/resources/views/custom_views
 
           # Translations
           if [ -d lang ]; then cp -r lang deploy_app/; fi
@@ -139,8 +173,9 @@ jobs:
           delete_remote_files: false
           sftp_only: true
 
-      # --- SSH: composer install & caches on the server ---
-      - name: SSH - composer install & caches
+      # Remote artisan needs Hostinger SSH Access. If off: hPanel → Advanced → SSH Access → Enable.
+      - name: SSH - artisan caches, migrate, storage link
+        if: steps.ssh_shell.outcome == 'success'
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.ULTIMPOS_SSH_HOST }}
@@ -149,55 +184,30 @@ jobs:
           key: ${{ secrets.ULTIMPOS_SSH_KEY }}
           script: |
             set -e
-            # Target forestgreen-meerkat-965140.hostingersite.com Laravel app dir
             cd ~/domains/forestgreen-meerkat-965140.hostingersite.com/public_html/laravel
 
-            # Safety: do not run artisan/migrations until the subdomain has its own .env
             if [ ! -f .env ]; then
               echo "❌ Missing .env at $(pwd)/.env"
               echo "Create it with separate DB credentials and correct APP_URL=https://forestgreen-meerkat-965140.hostingersite.com"
               exit 1
             fi
 
-            # Ensure runtime dirs
             mkdir -p storage/framework/{cache,sessions,views}
             mkdir -p bootstrap/cache
             chmod -R 755 storage bootstrap/cache || true
 
-            # Check PHP extensions
-            REQUIRED="mbstring intl bcmath curl dom fileinfo gd json openssl pdo pdo_mysql tokenizer xml sodium"
-            MISSING=""
-            for ext in $REQUIRED; do php -m | grep -qi "^$ext$" || MISSING="$MISSING $ext"; done
-            if [ -n "$MISSING" ]; then
-              echo "❌ Missing PHP extensions:$MISSING"
-              exit 1
-            fi
-
-            # Install composer if missing
-            if ! command -v composer >/dev/null 2>&1; then
-              php -r "copy('https://getcomposer.org/installer', 'composer-setup.php');"
-              php composer-setup.php --install-dir=$HOME/bin --filename=composer
-              rm composer-setup.php
-              export PATH="$HOME/bin:$PATH"
-            fi
-
-            composer install --no-dev --prefer-dist --optimize-autoloader --no-interaction --no-progress
-
-            # Clear & rebuild caches
             php artisan optimize:clear || true
-
-            # Publish module assets and migrations
             php artisan module:publish || true
             php artisan module:publish-migration Inventory || true
-
-            # Run migrations
             php artisan migrate --force
-
-            # Storage link
             php artisan storage:link || true
 
-            # Symlink for user-uploads within forestgreen-meerkat-965140.hostingersite.com docroot
             cd ~/domains/forestgreen-meerkat-965140.hostingersite.com/public_html
             rm -rf user-uploads 2>/dev/null || true
             ln -sf ./laravel/public/user-uploads user-uploads
             ls -la user-uploads
+
+      - name: Warn if SSH shell is disabled
+        if: steps.ssh_shell.outcome != 'success'
+        run: |
+          echo "::warning::Hostinger SSH Access is disabled (nologin). Files were uploaded via SFTP and vendor was built on the runner. Enable SSH Access in hPanel → Advanced → SSH Access so migrate/cache/storage:link can run."
