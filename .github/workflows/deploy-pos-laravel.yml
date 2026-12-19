@@ -18,14 +18,14 @@ jobs:
       - name: Validate SSH private key format
         run: |
           set -e
-          printf '%s' "${{ secrets.ULTIMPOS_SSH_KEY }}" | tr -d '\r' > /tmp/ultimpos_key
+          printf '%s' "${{ secrets.POS_SSH_KEY }}" | tr -d '\r' > /tmp/pos_ssh_key
           # OpenSSH keys must end with a newline; strip extras first.
-          if [ -s /tmp/ultimpos_key ] && [ "$(tail -c1 /tmp/ultimpos_key | wc -l)" -eq 0 ]; then
-            echo >> /tmp/ultimpos_key
+          if [ -s /tmp/pos_ssh_key ] && [ "$(tail -c1 /tmp/pos_ssh_key | wc -l)" -eq 0 ]; then
+            echo >> /tmp/pos_ssh_key
           fi
-          chmod 600 /tmp/ultimpos_key
+          chmod 600 /tmp/pos_ssh_key
           echo "Fingerprint (ED25519 expected):"
-          ssh-keygen -lf /tmp/ultimpos_key
+          ssh-keygen -lf /tmp/pos_ssh_key
 
       # Hostinger nologin closes raw ssh/sftp sessions. Uploads use Paramiko SFTP.
 
@@ -130,18 +130,18 @@ jobs:
 
       - name: Upload app via SFTP (to /laravel)
         env:
-          SSH_HOST: ${{ secrets.ULTIMPOS_SSH_HOST }}
-          SSH_PORT: ${{ secrets.ULTIMPOS_SSH_PORT }}
-          SSH_USER: ${{ secrets.ULTIMPOS_SSH_USER }}
+          SSH_HOST: ${{ secrets.POS_SSH_HOST }}
+          SSH_PORT: ${{ secrets.POS_SSH_PORT }}
+          SSH_USER: ${{ secrets.POS_SSH_USER }}
           LOCAL_DIR: deploy_app
           REMOTE_DIR: domains/forestgreen-meerkat-965140.hostingersite.com/public_html/laravel
         run: python3 .github/scripts/sftp_upload.py
 
       - name: Upload public via SFTP (to /)
         env:
-          SSH_HOST: ${{ secrets.ULTIMPOS_SSH_HOST }}
-          SSH_PORT: ${{ secrets.ULTIMPOS_SSH_PORT }}
-          SSH_USER: ${{ secrets.ULTIMPOS_SSH_USER }}
+          SSH_HOST: ${{ secrets.POS_SSH_HOST }}
+          SSH_PORT: ${{ secrets.POS_SSH_PORT }}
+          SSH_USER: ${{ secrets.POS_SSH_USER }}
           LOCAL_DIR: deploy_public
           REMOTE_DIR: domains/forestgreen-meerkat-965140.hostingersite.com/public_html
         run: python3 .github/scripts/sftp_upload.py
@@ -152,10 +152,10 @@ jobs:
         continue-on-error: true
         uses: appleboy/ssh-action@v1.0.3
         with:
-          host: ${{ secrets.ULTIMPOS_SSH_HOST }}
-          port: ${{ secrets.ULTIMPOS_SSH_PORT }}
-          username: ${{ secrets.ULTIMPOS_SSH_USER }}
-          key: ${{ secrets.ULTIMPOS_SSH_KEY }}
+          host: ${{ secrets.POS_SSH_HOST }}
+          port: ${{ secrets.POS_SSH_PORT }}
+          username: ${{ secrets.POS_SSH_USER }}
+          key: ${{ secrets.POS_SSH_KEY }}
           script: |
             set -e
             cd ~/domains/forestgreen-meerkat-965140.hostingersite.com/public_html/laravel
