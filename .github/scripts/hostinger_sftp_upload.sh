@@ -42,8 +42,8 @@ chmod 600 "$KEY"
 mkdir -p ~/.ssh
 chmod 700 ~/.ssh
 
-echo "SFTP $USER@$HOST:$PORT -> $REMOTE"
-echo "Seeding known_hosts and checking TCP on port $PORT..."
+echo "SFTP ${USER}@${HOST}:${PORT} -> ${REMOTE}"
+echo "Seeding known_hosts and checking TCP on port ${PORT}..."
 
 connected=0
 for attempt in 1 2 3 4 5; do
@@ -60,24 +60,56 @@ for attempt in 1 2 3 4 5; do
 done
 
 if [[ "$connected" -ne 1 ]]; then
-  echo "::error::GitHub runner cannot open $HOST:$PORT. Hostinger shared SSH is port 65002 (not 22). POS_SSH_HOST must be the SSH IP from hPanel. If the IP/port are correct, Hostinger is blocking this runner IP — use Actions → Re-run jobs to get a new runner."
+  echo "::error::GitHub runner cannot open ${HOST}:${PORT}. Hostinger shared SSH is port 65002. POS_SSH_HOST must be the SSH IP from hPanel."
   exit 1
 fi
 
-# lftp uses the SSH key via OpenSSH. SFTP subsystem works even when the
-# account shell is nologin (so rsync/ssh commands would fail).
-lftp -c "
+# Load the deploy key so ssh/lftp never fall back to user "runner".
+eval "$(ssh-agent -s)"
+ssh-add -D >/dev/null 2>&1 || true
+ssh-add "$KEY"
+
+cat > ~/.ssh/config <<EOF
+Host hostinger
+  HostName ${HOST}
+  User ${USER}
+  Port ${PORT}
+  IdentityFile ${KEY}
+  IdentitiesOnly yes
+  PreferredAuthentications publickey
+  PasswordAuthentication no
+  PubkeyAuthentication yes
+  StrictHostKeyChecking accept-new
+  UserKnownHostsFile ${HOME}/.ssh/known_hosts
+  ConnectTimeout 30
+  ServerAliveInterval 15
+  IPQoS none
+EOF
+chmod 600 ~/.ssh/config
+
+echo "Testing SFTP as ${USER} (not runner)..."
+if ! printf 'bye\n' | sftp -F "$HOME/.ssh/config" -b - hostinger >/tmp/sftp_auth.out 2>/tmp/sftp_auth.err; then
+  echo "::error::SFTP publickey login failed for ${USER}. Add this public key in hPanel → Advanced → SSH Access → SSH keys:"
+  ssh-keygen -y -f "$KEY" || true
+  echo "--- stderr ---"
+  cat /tmp/sftp_auth.err || true
+  exit 1
+fi
+echo "SFTP login OK as ${USER}"
+
+# -u user,  (empty password) stops lftp from assuming anonymous → runner@host.
+# Do not put -p/-l in connect-program; lftp appends those itself.
+lftp -u "${USER}," "sftp://${HOST}:${PORT}" <<EOF
 set sftp:auto-confirm yes
-set sftp:connect-program ssh -a -x -i $KEY -p $PORT -o IdentitiesOnly=yes -o PreferredAuthentications=publickey -o PasswordAuthentication=no -o StrictHostKeyChecking=accept-new -o ConnectTimeout=30 -o ServerAliveInterval=15 -o IPQoS=none
+set sftp:connect-program ssh -a -x -i ${KEY} -o IdentitiesOnly=yes -o PreferredAuthentications=publickey -o PasswordAuthentication=no -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=${HOME}/.ssh/known_hosts
 set net:timeout 30
-set net:max-retries 5
-set net:reconnect-interval-base 8
-open sftp://$USER@$HOST
-mkdir -p $REMOTE
-lcd $LOCAL
-cd $REMOTE
+set net:max-retries 3
+set cmd:fail-exit yes
+mkdir -p ${REMOTE}
+lcd ${LOCAL}
+cd ${REMOTE}
 mirror -R --parallel=3 --exclude-glob .env --exclude-glob .git --exclude-glob .github
 bye
-"
+EOF
 
 echo "SFTP upload OK $LOCAL -> $REMOTE"
