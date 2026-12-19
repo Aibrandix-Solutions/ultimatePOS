@@ -58,9 +58,9 @@
                                                         <strong>@lang('sale.invoice_no'):</strong> {{ $exchange_data['return_invoice_no'] }}
                                                     </p>
                                                     <p style="margin-bottom: 0;">
-                                                        <strong>@lang('contact.customer'):</strong> {{ $exchange_data['customer']['name'] ?? '' }}
-                                                        @if(!empty($exchange_data['customer']['mobile']))
-                                                            - {{ $exchange_data['customer']['mobile'] }}
+														<strong>@lang('contact.customer'):</strong> {{ data_get($exchange_data, 'customer.name', '') }}
+														@if(!empty(data_get($exchange_data, 'customer.mobile')))
+															- {{ data_get($exchange_data, 'customer.mobile') }}
                                                         @endif
                                                     </p>
                                                     <input type="hidden" name="exchange_return_id" value="{{ $exchange_data['return_id'] }}">
@@ -99,9 +99,6 @@
         {!! Form::close() !!}
     </section>
 
-    <!-- This will be printed -->
-    <section class="invoice print_section" id="receipt_section">
-    </section>
     <div class="modal fade contact_modal" tabindex="-1" role="dialog" aria-labelledby="gridSystemModalLabel">
         @include('contact.create', ['quick_add' => true])
     </div>
@@ -125,6 +122,10 @@
 
     @include('sale_pos.partials.weighing_scale_modal')
 
+    @if(session('business.enable_batch_pricing'))
+        @include('sale_pos.partials.batch_select_modal')
+    @endif
+
     <!-- Product Price Edit Modal - Single modal for all products -->
     <div class="modal fade row_edit_product_price_model" id="row_edit_product_price_modal" tabindex="-1" role="dialog" aria-labelledby="row_edit_product_price_modal_label" aria-hidden="true">
         @include('sale_pos.partials.row_edit_product_price_modal_single')
@@ -142,6 +143,9 @@
     @endif
 @stop
 @section('javascript')
+    <script type="text/javascript">
+        window.__enable_batch_pricing = {{ session('business.enable_batch_pricing') ? 'true' : 'false' }};
+    </script>
     <script src="{{ asset('js/pos.js?v=' . $asset_v) }}"></script>
     <script src="{{ asset('js/printer.js?v=' . $asset_v) }}"></script>
     <script src="{{ asset('js/product.js?v=' . $asset_v) }}"></script>

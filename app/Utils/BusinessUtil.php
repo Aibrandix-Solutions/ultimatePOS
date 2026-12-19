@@ -448,7 +448,7 @@ class BusinessUtil extends Util
      */
     public function defaultPosSettings()
     {
-        return ['disable_pay_checkout' => 0, 'disable_draft' => 0, 'disable_express_checkout' => 0, 'hide_product_suggestion' => 0, 'hide_recent_trans' => 0, 'disable_discount' => 0, 'disable_order_tax' => 0, 'is_pos_subtotal_editable' => 0, 'enable_msp' => 0, 'hide_selected_product_image' => 0];
+        return ['disable_pay_checkout' => 0, 'disable_draft' => 0, 'disable_express_checkout' => 0, 'hide_product_suggestion' => 0, 'hide_recent_trans' => 0, 'disable_discount' => 0, 'disable_order_tax' => 0, 'is_pos_subtotal_editable' => 0, 'enable_msp' => 0, 'hide_selected_product_image' => 0, 'enable_ebill_sms' => 0];
     }
 
     /**
@@ -468,7 +468,29 @@ class BusinessUtil extends Util
      */
     public function defaultSmsSettings()
     {
-        return ['url' => '', 'send_to_param_name' => 'to', 'msg_param_name' => 'text', 'request_method' => 'post', 'param_1' => '', 'param_val_1' => '', 'param_2' => '', 'param_val_2' => '', 'param_3' => '', 'param_val_3' => '', 'param_4' => '', 'param_val_4' => '', 'param_5' => '', 'param_val_5' => '', 'data_parameter_type' => 'form-data'];
+        return [
+            'sms_service' => 'smslenz',
+            'url' => '',
+            'send_to_param_name' => 'to',
+            'msg_param_name' => 'text',
+            'request_method' => 'post',
+            'param_1' => '',
+            'param_val_1' => '',
+            'param_2' => '',
+            'param_val_2' => '',
+            'param_3' => '',
+            'param_val_3' => '',
+            'param_4' => '',
+            'param_val_4' => '',
+            'param_5' => '',
+            'param_val_5' => '',
+            'data_parameter_type' => 'form-data',
+            'smslenz_url' => 'https://smslenz.lk/api/send-sms',
+            'smslenz_user_id' => '',
+            'smslenz_api_key' => '',
+            'smslenz_sender_id' => '',
+            'smslenz_use_demo' => 1,
+        ];
     }
 
 }

@@ -4,6 +4,7 @@ namespace App\Utils;
 
 use App\CashRegister;
 use App\CashRegisterTransaction;
+use App\Contact;
 use App\Transaction;
 use DB;
 
@@ -26,18 +27,25 @@ class CashRegisterUtil extends Util
     }
 
     /**
+    /**
      * Adds sell payments to currently opened cash register
      *
      * @param object/int $transaction
      * @param  array  $payments
+     * @param  string|null  $transaction_type_override  Override the transaction_type (e.g. 'sell_due' for old due collections)
      * @return bool
      */
-    public function addSellPayments($transaction, $payments)
+    public function addSellPayments($transaction, $payments, $transaction_type_override = null)
     {
         $user_id = auth()->user()->id;
         $register = CashRegister::where('user_id', $user_id)
             ->where('status', 'open')
             ->first();
+
+        if (empty($register)) {
+            return false;
+        }
+
         $payments_formatted = [];
         foreach ($payments as $payment) {
             $payment_amount = (isset($payment['is_return']) && $payment['is_return'] == 1) ? (-1 * $this->num_uf($payment['amount'])) : $this->num_uf($payment['amount']);
@@ -51,7 +59,7 @@ class CashRegisterUtil extends Util
                     'amount' => $payment_amount,
                     'pay_method' => $payment['method'],
                     'type' => $type,
-                    'transaction_type' => $transaction->type,
+                    'transaction_type' => $transaction_type_override ?? $transaction->type,
                     'transaction_id' => $transaction->id,
                 ]);
             }
@@ -77,6 +85,11 @@ class CashRegisterUtil extends Util
         $register = CashRegister::where('user_id', $user_id)
             ->where('status', 'open')
             ->first();
+
+        if (empty($register)) {
+            return false;
+        }
+
         //If draft -> final then add all
         //If final -> draft then refund all
         //If final -> final then update payments
@@ -167,6 +180,10 @@ class CashRegisterUtil extends Util
             ->where('status', 'open')
             ->first();
 
+        if (empty($register)) {
+            return false;
+        }
+
         $total_payment = CashRegisterTransaction::where('transaction_id', $transaction->id)
             ->select(
                 DB::raw("SUM(IF(pay_method='cash', IF(type='credit', amount, -1 * amount), 0)) as total_cash"),
@@ -217,6 +234,102 @@ class CashRegisterUtil extends Util
     }
 
     /**
+     * Add a single transaction payment into currently open register for a user.
+     * This is used for due/installment/expense style payments created outside POS save flow.
+     *
+     * @param object $transaction
+     * @param object $payment
+     * @param int|null $user_id
+     * @param string|null $transaction_type_override  Override the transaction_type bucket (e.g. 'sell_due' for old due collections)
+     * @return bool
+     */
+    public function addTransactionPaymentToRegister($transaction, $payment, $user_id = null, $transaction_type_override = null)
+    {
+        if (empty($transaction) || empty($payment) || empty($payment->method)) {
+            return false;
+        }
+
+        //Record cheque payments to register regardless of status (consistent with POS flow).
+        //The register tracks all received payments; cheque clearance is managed separately.
+
+        $user_id = !empty($user_id) ? $user_id : $payment->created_by;
+        if (empty($user_id)) {
+            return false;
+        }
+
+        $register = CashRegister::where('user_id', $user_id)
+            ->where('status', 'open')
+            ->first();
+
+        if (empty($register)) {
+            return false;
+        }
+
+        $amount = (float) $payment->amount;
+        if ($amount <= 0) {
+            return false;
+        }
+
+        $entry = $this->mapPaymentToRegisterEntry($transaction, $payment);
+
+        $register->cash_register_transactions()->create([
+            'amount' => $amount,
+            'pay_method' => $payment->method,
+            'type' => $entry['type'],
+            'transaction_type' => $transaction_type_override ?? $entry['transaction_type'],
+            'transaction_id' => $transaction->id,
+        ]);
+
+        return true;
+    }
+
+    /**
+     * Map transaction payment to existing register buckets used by current UI math.
+     */
+    protected function mapPaymentToRegisterEntry($transaction, $payment)
+    {
+        $transaction_type = 'sell';
+        $type = 'credit';
+
+        //Change return while receiving sell payment should reduce cash-in-hand.
+        if ($transaction->type === 'sell' && !empty($payment->is_return)) {
+            return [
+                'transaction_type' => 'refund',
+                'type' => 'debit',
+            ];
+        }
+
+        if (in_array($transaction->type, ['purchase', 'expense'], true)) {
+            $transaction_type = 'expense';
+            $type = 'debit';
+        } elseif ($transaction->type === 'sell_return') {
+            $transaction_type = 'refund';
+            $type = 'debit';
+        } elseif (in_array($transaction->type, ['expense_refund', 'purchase_return', 'sell'], true)) {
+            $transaction_type = 'sell';
+            $type = 'credit';
+        } elseif ($transaction->type === 'opening_balance') {
+            $contact = null;
+            if (!empty($transaction->contact_id)) {
+                $contact = Contact::find($transaction->contact_id);
+            }
+
+            if (!empty($contact) && $contact->type === 'supplier') {
+                $transaction_type = 'expense';
+                $type = 'debit';
+            } else {
+                $transaction_type = 'sell';
+                $type = 'credit';
+            }
+        }
+
+        return [
+            'transaction_type' => $transaction_type,
+            'type' => $type,
+        ];
+    }
+
+    /**
      * Retrieves details of given rigister id else currently opened register
      *
      * @param $register_id default null
@@ -259,27 +372,28 @@ class CashRegisterUtil extends Util
             'cash_registers.location_id',
             'cash_registers.denominations',
             DB::raw("SUM(IF(transaction_type='initial', amount, 0)) as cash_in_hand"),
-            DB::raw("SUM(IF(transaction_type='sell', amount, IF(transaction_type='refund', -1 * amount, 0))) as total_sale"),
+            DB::raw("SUM(IF(transaction_type IN ('sell','sell_due'), amount, IF(transaction_type='refund', -1 * amount, 0))) as total_sale"),
+            DB::raw("SUM(IF(transaction_type='sell_due', amount, 0)) as total_sell_due"),
             DB::raw("SUM(IF(transaction_type='expense', IF(transaction_type='refund', -1 * amount, amount), 0)) as total_expense"),
-            DB::raw("SUM(IF(pay_method='cash', IF(transaction_type='sell', amount, 0), 0)) as total_cash"),
+            DB::raw("SUM(IF(pay_method='cash', IF(transaction_type IN ('sell','sell_due'), amount, 0), 0)) as total_cash"),
             DB::raw("SUM(IF(pay_method='cash', IF(transaction_type='expense', amount, 0), 0)) as total_cash_expense"),
-            DB::raw("SUM(IF(pay_method='cheque', IF(transaction_type='sell', amount, 0), 0)) as total_cheque"),
+            DB::raw("SUM(IF(pay_method='cheque', IF(transaction_type IN ('sell','sell_due'), amount, 0), 0)) as total_cheque"),
             DB::raw("SUM(IF(pay_method='cheque', IF(transaction_type='expense', amount, 0), 0)) as total_cheque_expense"),
-            DB::raw("SUM(IF(pay_method='card', IF(transaction_type='sell', amount, 0), 0)) as total_card"),
+            DB::raw("SUM(IF(pay_method='card', IF(transaction_type IN ('sell','sell_due'), amount, 0), 0)) as total_card"),
             DB::raw("SUM(IF(pay_method='card', IF(transaction_type='expense', amount, 0), 0)) as total_card_expense"),
-            DB::raw("SUM(IF(pay_method='bank_transfer', IF(transaction_type='sell', amount, 0), 0)) as total_bank_transfer"),
+            DB::raw("SUM(IF(pay_method='bank_transfer', IF(transaction_type IN ('sell','sell_due'), amount, 0), 0)) as total_bank_transfer"),
             DB::raw("SUM(IF(pay_method='bank_transfer', IF(transaction_type='expense', amount, 0), 0)) as total_bank_transfer_expense"),
-            DB::raw("SUM(IF(pay_method='other', IF(transaction_type='sell', amount, 0), 0)) as total_other"),
+            DB::raw("SUM(IF(pay_method='other', IF(transaction_type IN ('sell','sell_due'), amount, 0), 0)) as total_other"),
             DB::raw("SUM(IF(pay_method='other', IF(transaction_type='expense', amount, 0), 0)) as total_other_expense"),
-            DB::raw("SUM(IF(pay_method='advance', IF(transaction_type='sell', amount, 0), 0)) as total_advance"),
+            DB::raw("SUM(IF(pay_method='advance', IF(transaction_type IN ('sell','sell_due'), amount, 0), 0)) as total_advance"),
             DB::raw("SUM(IF(pay_method='advance', IF(transaction_type='expense', amount, 0), 0)) as total_advance_expense"),
-            DB::raw("SUM(IF(pay_method='custom_pay_1', IF(transaction_type='sell', amount, 0), 0)) as total_custom_pay_1"),
-            DB::raw("SUM(IF(pay_method='custom_pay_2', IF(transaction_type='sell', amount, 0), 0)) as total_custom_pay_2"),
-            DB::raw("SUM(IF(pay_method='custom_pay_3', IF(transaction_type='sell', amount, 0), 0)) as total_custom_pay_3"),
-            DB::raw("SUM(IF(pay_method='custom_pay_4', IF(transaction_type='sell', amount, 0), 0)) as total_custom_pay_4"),
-            DB::raw("SUM(IF(pay_method='custom_pay_5', IF(transaction_type='sell', amount, 0), 0)) as total_custom_pay_5"),
-            DB::raw("SUM(IF(pay_method='custom_pay_6', IF(transaction_type='sell', amount, 0), 0)) as total_custom_pay_6"),
-            DB::raw("SUM(IF(pay_method='custom_pay_7', IF(transaction_type='sell', amount, 0), 0)) as total_custom_pay_7"),
+            DB::raw("SUM(IF(pay_method='custom_pay_1', IF(transaction_type IN ('sell','sell_due'), amount, 0), 0)) as total_custom_pay_1"),
+            DB::raw("SUM(IF(pay_method='custom_pay_2', IF(transaction_type IN ('sell','sell_due'), amount, 0), 0)) as total_custom_pay_2"),
+            DB::raw("SUM(IF(pay_method='custom_pay_3', IF(transaction_type IN ('sell','sell_due'), amount, 0), 0)) as total_custom_pay_3"),
+            DB::raw("SUM(IF(pay_method='custom_pay_4', IF(transaction_type IN ('sell','sell_due'), amount, 0), 0)) as total_custom_pay_4"),
+            DB::raw("SUM(IF(pay_method='custom_pay_5', IF(transaction_type IN ('sell','sell_due'), amount, 0), 0)) as total_custom_pay_5"),
+            DB::raw("SUM(IF(pay_method='custom_pay_6', IF(transaction_type IN ('sell','sell_due'), amount, 0), 0)) as total_custom_pay_6"),
+            DB::raw("SUM(IF(pay_method='custom_pay_7', IF(transaction_type IN ('sell','sell_due'), amount, 0), 0)) as total_custom_pay_7"),
             DB::raw("SUM(IF(pay_method='custom_pay_1', IF(transaction_type='expense', amount, 0), 0)) as total_custom_pay_1_expense"),
             DB::raw("SUM(IF(pay_method='custom_pay_2', IF(transaction_type='expense', amount, 0), 0)) as total_custom_pay_2_expense"),
             DB::raw("SUM(IF(pay_method='custom_pay_3', IF(transaction_type='expense', amount, 0), 0)) as total_custom_pay_3_expense"),
@@ -319,7 +433,7 @@ class CashRegisterUtil extends Util
      * @param $close_time datetime
      * @return array
      */
-    public function getRegisterTransactionDetails($user_id, $open_time, $close_time, $is_types_of_service_enabled = false)
+    public function getRegisterTransactionDetails($user_id, $open_time, $close_time, $is_types_of_service_enabled = false, $register_id = null)
     {
         $product_details_by_brand = Transaction::where('transactions.created_by', $user_id)
             ->whereBetween('transactions.created_at', [$open_time, $close_time])
@@ -392,11 +506,84 @@ class CashRegisterUtil extends Util
             )
             ->first();
 
+        // Get total sell return amount for the register period
+        $total_sell_return = Transaction::where('transactions.created_by', $user_id)
+            ->whereBetween('transactions.created_at', [$open_time, $close_time])
+            ->where('transactions.type', 'sell_return')
+            ->select(
+                DB::raw('COALESCE(SUM(final_total), 0) as total_sell_return')
+            )
+            ->first();
+
+        // Compute Old Due Collection and Current Period Sale Payments.
+        // The system tags cash_register_transactions with:
+        // - 'sell'      : payment for the currently-created invoice
+        // - 'sell_due'  : payment applied to an EXISTING invoice (any prior bill)
+        // - 'refund'    : refund payment (sell_return or change)
+        //
+        // From the user's perspective:
+        // - "Old Due Collection" = sum of 'sell_due' payments
+        // - Payments toward in-period sells = 'sell' payments
+        //   plus 'sell_due' payments whose target sell was created in this
+        //   session (so the in-period sell's outstanding due is reduced).
+        // Refunds reduce both buckets where applicable.
+        if (empty($register_id)) {
+            $register = CashRegister::where('user_id', $user_id)
+                ->where('created_at', $open_time)
+                ->first();
+            if (empty($register)) {
+                $register = CashRegister::where('user_id', $user_id)
+                    ->where('status', 'open')
+                    ->orderBy('created_at', 'desc')
+                    ->first();
+            }
+            $register_id = $register ? $register->id : null;
+        }
+
+        $old_due_collection = 0;
+        $current_period_payments = 0;
+        if (!empty($register_id)) {
+            $payment_buckets = DB::table('cash_register_transactions as crt')
+                ->leftJoin('transactions as t', 't.id', '=', 'crt.transaction_id')
+                ->where('crt.cash_register_id', $register_id)
+                ->select(
+                    // Old Due Collection: any 'sell_due' tagged payment.
+                    DB::raw("COALESCE(SUM(
+                        CASE
+                            WHEN crt.transaction_type = 'sell_due' THEN crt.amount
+                            ELSE 0
+                        END
+                    ), 0) as old_due_collection"),
+                    // Payments applied to in-period sells:
+                    //   'sell' payments (current invoice)
+                    // + 'sell_due' payments where target sell was created in-period
+                    // - 'refund' payments (against in-period sells/sell_returns)
+                    DB::raw("COALESCE(SUM(
+                        CASE
+                            WHEN crt.transaction_type = 'sell' THEN crt.amount
+                            WHEN crt.transaction_type = 'sell_due'
+                                 AND t.id IS NOT NULL
+                                 AND t.created_at >= ?
+                                THEN crt.amount
+                            WHEN crt.transaction_type = 'refund' THEN -1 * crt.amount
+                            ELSE 0
+                        END
+                    ), 0) as current_period_payments")
+                )
+                ->addBinding([$open_time], 'select')
+                ->first();
+            $old_due_collection = $payment_buckets->old_due_collection ?? 0;
+            $current_period_payments = $payment_buckets->current_period_payments ?? 0;
+        }
+
         return [
             'product_details_by_brand' => $product_details_by_brand,
             'transaction_details' => $transaction_details,
             'types_of_service_details' => $types_of_service_details,
             'product_details' => $product_details,
+            'total_sell_return' => $total_sell_return->total_sell_return ?? 0,
+            'old_due_collection' => $old_due_collection,
+            'current_period_payments' => $current_period_payments,
         ];
     }
 

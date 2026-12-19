@@ -70,6 +70,11 @@ class Util
 
         $formatted = number_format($input_number, $currency_precision, $decimal_separator, $thousand_separator);
 
+        // Remove trailing zeros for quantities (e.g. 1.00 → 1, 2.50 → 2.5)
+        if ($is_quantity && $currency_precision > 0) {
+            $formatted = rtrim(rtrim($formatted, '0'), $decimal_separator);
+        }
+
         if ($add_symbol) {
             $currency_symbol_placement = !empty($business_details) ? $business_details->currency_symbol_placement : session('business.currency_symbol_placement');
             $symbol = !empty($business_details) ? $business_details->currency_symbol : session('currency')['symbol'];
@@ -454,6 +459,91 @@ class Util
     }
 
     /**
+     * Send SMS via SMSlenz (https://smslenz.lk/api/send-sms).
+     */
+    private function sendSmsViaSmslenz($data)
+    {
+        $sms_settings = $data['sms_settings'];
+        $url = ! empty($sms_settings['smslenz_url']) ? $sms_settings['smslenz_url'] : 'https://smslenz.lk/api/send-sms';
+        $user_id = $sms_settings['smslenz_user_id'] ?? '';
+        $api_key = $sms_settings['smslenz_api_key'] ?? '';
+        $use_demo = ! empty($sms_settings['smslenz_use_demo']) && $sms_settings['smslenz_use_demo'] != '0';
+        $sender_id = $use_demo
+            ? 'SMSlenzDEMO'
+            : ($sms_settings['smslenz_sender_id'] ?? '');
+
+        if (empty($user_id) || empty($api_key) || empty($sender_id)) {
+            return false;
+        }
+
+        $numbers = explode(',', trim($data['mobile_number']));
+        $client = new Client(['timeout' => 30, 'http_errors' => false]);
+        $last_decoded = null;
+
+        foreach ($numbers as $number) {
+            $contact = $this->formatSmslenzContact($number);
+            if ($contact === '') {
+                continue;
+            }
+
+            $response = $client->post($url, [
+                'form_params' => [
+                    'user_id' => $user_id,
+                    'api_key' => $api_key,
+                    'sender_id' => $sender_id,
+                    'contact' => $contact,
+                    'message' => $data['sms_body'],
+                ],
+            ]);
+
+            $body = (string) $response->getBody();
+            $last_decoded = json_decode($body, true);
+            if (!is_array($last_decoded)) {
+                throw new \Exception(trim($body) !== '' ? $body : 'SMS sending failed');
+            }
+            if (empty($last_decoded['success'])) {
+                throw new \Exception($last_decoded['message'] ?? 'SMS sending failed');
+            }
+        }
+
+        if ($last_decoded === null) {
+            throw new \Exception(__('lang_v1.ebill_sms_number_missing'));
+        }
+
+        return $last_decoded;
+    }
+
+    /**
+     * SMSlenz expects numbers like +947XXXXXXXX.
+     */
+    private function formatSmslenzContact($number)
+    {
+        $number = preg_replace('/\s+/', '', (string) $number);
+        if ($number === '') {
+            return '';
+        }
+
+        if (strpos($number, '+') === 0) {
+            return $number;
+        }
+
+        $digits = preg_replace('/\D+/', '', $number);
+        if ($digits === '') {
+            return '';
+        }
+
+        if (strpos($digits, '94') === 0) {
+            return '+' . $digits;
+        }
+
+        if (strpos($digits, '0') === 0) {
+            return '+94' . substr($digits, 1);
+        }
+
+        return '+' . $digits;
+    }
+
+    /**
      * Sends SMS notification.
      *
      * @param  array  $data
@@ -461,8 +551,22 @@ class Util
      */
     public function sendSms($data)
     {
-        $sms_settings = $data['sms_settings'];
+        $sms_settings = $data['sms_settings'] ?? [];
+        if (is_string($sms_settings)) {
+            $decoded = json_decode($sms_settings, true);
+            $sms_settings = is_array($decoded) ? $decoded : [];
+        }
+        if (!is_array($sms_settings)) {
+            $sms_settings = [];
+        }
+        $data['sms_settings'] = $sms_settings;
+
         $sms_service = isset($sms_settings['sms_service']) ? $sms_settings['sms_service'] : 'other';
+        if (!in_array($sms_service, ['nexmo', 'twilio', 'smslenz'], true)
+            && empty($sms_settings['url'])
+            && (!empty($sms_settings['smslenz_api_key']) || !empty($sms_settings['smslenz_user_id']))) {
+            $sms_service = 'smslenz';
+        }
         $parameter_type = isset($sms_settings['data_parameter_type']) ? $sms_settings['data_parameter_type'] : 'form-data';
 
         if ($sms_service == 'nexmo') {
@@ -471,6 +575,10 @@ class Util
 
         if ($sms_service == 'twilio') {
             return $this->sendSmsViaTwilio($data);
+        }
+
+        if ($sms_service == 'smslenz') {
+            return $this->sendSmsViaSmslenz($data);
         }
 
         $request_data = [
@@ -822,7 +930,12 @@ class Util
         foreach ($data as $key => $value) {
             //Replace contact name
             if (strpos($value, '{contact_name}') !== false) {
-                $contact_name = empty($contact) ? $transaction->contact->name : $contact->name;
+                $contact_name = '';
+                if (!empty($contact)) {
+                    $contact_name = $contact->name;
+                } elseif (!empty($transaction->contact)) {
+                    $contact_name = $transaction->contact->name;
+                }
 
                 $data[$key] = str_replace('{contact_name}', $contact_name, $data[$key]);
             }
@@ -1286,13 +1399,48 @@ class Util
     }
 
     /**
+     * SQL fragment: payments that reduce a contact's displayed due.
+     * Pending cheques count; bounced cheques do not.
+     */
+    public static function sqlPaymentCountsTowardContactDue($alias = 'transaction_payments')
+    {
+        return "({$alias}.method != 'cheque' OR {$alias}.cheque_status IS NULL OR {$alias}.cheque_status IN ('cleared', 'pending'))";
+    }
+
+    /**
+     * SQL fragment: only cleared cheque payments count (cash-register / payment-status logic).
+     */
+    public static function sqlPaymentCountsAsClearedOnly($alias = 'transaction_payments')
+    {
+        return "({$alias}.method != 'cheque' OR {$alias}.cheque_status = 'cleared')";
+    }
+
+    /**
+     * Whether a cheque payment line should reduce displayed contact due.
+     */
+    public static function chequePaymentCountsTowardContactDue($payment_line)
+    {
+        if (empty($payment_line) || (is_array($payment_line) ? ($payment_line['method'] ?? '') : ($payment_line->method ?? '')) !== 'cheque') {
+            return true;
+        }
+
+        $status = is_array($payment_line) ? ($payment_line['cheque_status'] ?? null) : ($payment_line->cheque_status ?? null);
+
+        return $status === null || in_array($status, ['cleared', 'pending'], true);
+    }
+
+    /**
      * Retrieves sum of due amount of a contact
      *
      * @param  int  $contact_id
      * @return mixed
      */
-    public function getContactDue($contact_id, $business_id = null)
+    public function getContactDue($contact_id, $business_id = null, $include_pending_cheques_as_paid = true)
     {
+        $payment_sum_condition = $include_pending_cheques_as_paid
+            ? self::sqlPaymentCountsTowardContactDue()
+            : self::sqlPaymentCountsAsClearedOnly();
+
         // aad type sell_return for to calculate total_sell_return 
         $query = Contact::where('contacts.id', $contact_id)
             ->join('transactions AS t', 'contacts.id', '=', 't.contact_id')
@@ -1300,12 +1448,12 @@ class Util
             ->select(
                 DB::raw("SUM(IF(t.status = 'final' AND t.type = 'sell', final_total, 0)) as total_invoice"),
                 DB::raw("SUM(IF(t.type = 'purchase', final_total, 0)) as total_purchase"),
-                DB::raw("SUM(IF(t.status = 'final' AND t.type = 'sell', (SELECT COALESCE(SUM(IF(is_return = 1,-1*amount,amount)), 0) FROM transaction_payments WHERE transaction_payments.transaction_id=t.id AND (transaction_payments.method != 'cheque' OR transaction_payments.cheque_status = 'cleared')), 0)) as total_paid"),
-                DB::raw("SUM(IF(t.type = 'purchase', (SELECT COALESCE(SUM(amount), 0) FROM transaction_payments WHERE transaction_payments.transaction_id=t.id AND (transaction_payments.method != 'cheque' OR transaction_payments.cheque_status = 'cleared')), 0)) as purchase_paid"),
-                DB::raw("SUM(IF(t.type = 'sell_return', (SELECT COALESCE(SUM(amount), 0) FROM transaction_payments WHERE transaction_payments.transaction_id=t.id AND (transaction_payments.method != 'cheque' OR transaction_payments.cheque_status = 'cleared')), 0)) as sell_return_paid"),
+                DB::raw("SUM(IF(t.status = 'final' AND t.type = 'sell', (SELECT COALESCE(SUM(IF(is_return = 1,-1*amount,amount)), 0) FROM transaction_payments WHERE transaction_payments.transaction_id=t.id AND {$payment_sum_condition}), 0)) as total_paid"),
+                DB::raw("SUM(IF(t.type = 'purchase', (SELECT COALESCE(SUM(amount), 0) FROM transaction_payments WHERE transaction_payments.transaction_id=t.id AND {$payment_sum_condition}), 0)) as purchase_paid"),
+                DB::raw("SUM(IF(t.type = 'sell_return', (SELECT COALESCE(SUM(amount), 0) FROM transaction_payments WHERE transaction_payments.transaction_id=t.id AND {$payment_sum_condition}), 0)) as sell_return_paid"),
                 DB::raw("SUM(IF(t.type = 'opening_balance', final_total, 0)) as opening_balance"),
                 DB::raw("SUM(IF(t.type = 'sell_return', final_total, 0)) as total_sell_return"),
-                DB::raw("SUM(IF(t.type = 'opening_balance', (SELECT COALESCE(SUM(amount), 0) FROM transaction_payments WHERE transaction_payments.transaction_id=t.id AND (transaction_payments.method != 'cheque' OR transaction_payments.cheque_status = 'cleared')), 0)) as opening_balance_paid")
+                DB::raw("SUM(IF(t.type = 'opening_balance', (SELECT COALESCE(SUM(amount), 0) FROM transaction_payments WHERE transaction_payments.transaction_id=t.id AND {$payment_sum_condition}), 0)) as opening_balance_paid")
             );
         if (!empty($business_id)) {
             $query->where('contacts.business_id', $business_id);

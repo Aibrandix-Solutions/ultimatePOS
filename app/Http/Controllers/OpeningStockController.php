@@ -8,8 +8,10 @@ use App\PurchaseLine;
 use App\Transaction;
 use App\Utils\ProductUtil;
 use App\Utils\TransactionUtil;
+use App\VariationLocationDetails;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 class OpeningStockController extends Controller
 {
@@ -105,6 +107,19 @@ class OpeningStockController extends Controller
                 }
             }
 
+            // Build a map of total qty_available per [location_id][variation_id].
+            // This is shown in the form so users set the TOTAL stock, not just the
+            // opening-stock slice, avoiding "enter 20, see 25" confusion.
+            $qty_available_map = [];
+            foreach ($product->variations as $variation) {
+                $vlds = VariationLocationDetails::where('variation_id', $variation->id)
+                    ->where('product_id', $product->id)
+                    ->get(['location_id', 'qty_available']);
+                foreach ($vlds as $vld) {
+                    $qty_available_map[$vld->location_id][$variation->id] = (float) $vld->qty_available;
+                }
+            }
+
             $enable_expiry = request()->session()->get('business.enable_product_expiry');
             $enable_lot = request()->session()->get('business.enable_lot_number');
 
@@ -115,7 +130,8 @@ class OpeningStockController extends Controller
                         'locations',
                         'purchases',
                         'enable_expiry',
-                        'enable_lot'
+                        'enable_lot',
+                        'qty_available_map'
                     ));
             }
 
@@ -125,7 +141,8 @@ class OpeningStockController extends Controller
                         'locations',
                         'purchases',
                         'enable_expiry',
-                        'enable_lot'
+                        'enable_lot',
+                        'qty_available_map'
                     ));
         }
     }
@@ -161,6 +178,7 @@ class OpeningStockController extends Controller
                 //Get product tax
                 $tax_percent = ! empty($product->product_tax->amount) ? $product->product_tax->amount : 0;
                 $tax_id = ! empty($product->product_tax->id) ? $product->product_tax->id : null;
+                $tax_type = !empty($product->product_tax->calculation_type) ? $product->product_tax->calculation_type : 'percentage';
 
                 //Get start date for financial year.
                 $transaction_date = request()->session()->get('financial_year.start');
@@ -180,7 +198,7 @@ class OpeningStockController extends Controller
                             //create purchase_lines array
                             foreach ($purchase_lines_data as $k => $pl) {
                                 $purchase_price = $this->productUtil->num_uf(trim($pl['purchase_price']));
-                                $item_tax = $this->productUtil->calc_percentage($purchase_price, $tax_percent);
+                                $item_tax = $tax_type == 'fixed' ? $tax_percent : $this->productUtil->calc_percentage($purchase_price, $tax_percent);
                                 $purchase_price_inc_tax = $purchase_price + $item_tax;
                                 $qty_remaining = $this->productUtil->num_uf(trim($pl['quantity']));
                                 $secondary_unit_quantity = isset($pl['secondary_unit_quantity']) ? $this->productUtil->num_uf(trim($pl['secondary_unit_quantity'])) : 0;
@@ -199,17 +217,36 @@ class OpeningStockController extends Controller
                                 $transaction_date = ! empty($pl['transaction_date']) ? $this->productUtil->uf_date($pl['transaction_date'], true) : $transaction_date;
 
                                 $purchase_line = null;
+                                $variation = $product->variations->where('id', $vid)->first();
+                                $profit_percent = !empty($variation->profit_percent) ? $variation->profit_percent : 0;
 
                                 if (isset($pl['purchase_line_id'])) {
                                     $purchase_line = PurchaseLine::findOrFail($pl['purchase_line_id']);
-                                    //Quantity = remaining + used
-                                    $qty_remaining = $qty_remaining + $purchase_line->quantity_used;
 
-                                    if ($qty_remaining != 0) {
-                                        //Calculate transaction total
-                                        $old_qty = $purchase_line->quantity;
+                                    if (isset($pl['original_qty'])) {
+                                        // Absolute mode: the form showed total qty_available,
+                                        // so the user's input IS the desired new total stock.
+                                        // Delta = user_input - old_qty_available (not purchase-line delta).
+                                        $old_qty_available = $this->productUtil->num_uf($pl['original_qty']);
+                                        $new_qty_available  = $qty_remaining; // user's desired total
 
-                                        $this->productUtil->updateProductQuantity($location_id, $product->id, $vid, $qty_remaining, $old_qty, null, false);
+                                        $this->productUtil->updateProductQuantity($location_id, $product->id, $vid, $new_qty_available, $old_qty_available, null, false);
+
+                                        // purchase_line.quantity = desired remaining + already consumed
+                                        $qty_remaining = $new_qty_available + $purchase_line->quantity_used;
+                                    } else {
+                                        // Relative mode (additional rows): original behavior.
+                                        // Quantity = remaining + used
+                                        $qty_remaining = $qty_remaining + $purchase_line->quantity_used;
+
+                                        if ($qty_remaining != 0) {
+                                            $old_qty = $purchase_line->quantity;
+                                            $this->productUtil->updateProductQuantity($location_id, $product->id, $vid, $qty_remaining, $old_qty, null, false);
+                                        }
+                                    }
+
+                                    if ($purchase_line->batch_profit_margin !== null) {
+                                        $profit_percent = $purchase_line->batch_profit_margin;
                                     }
                                 } else {
                                     if ($qty_remaining != 0) {
@@ -232,6 +269,16 @@ class OpeningStockController extends Controller
                                     $purchase_line->exp_date = $exp_date;
                                     $purchase_line->lot_number = $lot_number;
                                     $purchase_line->secondary_unit_quantity = $secondary_unit_quantity;
+
+                                    //Set batch selling price (Consistent with purchase screen: margin is on inclusive price)
+                                    $purchase_line->batch_profit_margin = $profit_percent;
+                                    $purchase_line->batch_selling_price_inc_tax = $this->productUtil->calc_percentage($purchase_price_inc_tax, $profit_percent, $purchase_price_inc_tax);
+                                    
+                                    if ($tax_type == 'fixed') {
+                                        $purchase_line->batch_selling_price = max(0, $purchase_line->batch_selling_price_inc_tax - $tax_percent);
+                                    } else {
+                                        $purchase_line->batch_selling_price = $this->productUtil->calc_percentage_base($purchase_line->batch_selling_price_inc_tax, $tax_percent);
+                                    }
                                 }
 
                                 if (! empty($purchase_line->transaction_id)) {
@@ -243,6 +290,10 @@ class OpeningStockController extends Controller
                                         'transaction_date' => $transaction_date,
                                         'additional_notes' => $purchase_line_note,
                                     ];
+
+                                    if (Schema::hasTable('product_batches')) {
+                                        \App\ProductBatch::syncSellPricesFromPurchaseLine($purchase_line);
+                                    }
                                 } else {
                                     $new_purchase_lines[] = $purchase_line;
                                     $new_transaction_data[] = [
@@ -378,6 +429,10 @@ class OpeningStockController extends Controller
             $output = ['success' => 0,
                 'msg' => $e->getMessage(),
             ];
+
+            if (request()->ajax()) {
+                return $output;
+            }
 
             return back()->with('status', $output);
         }

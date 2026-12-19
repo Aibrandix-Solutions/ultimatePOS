@@ -8,7 +8,9 @@ use App\Events\TransactionPaymentDeleted;
 use App\Transaction;
 use App\TransactionSellLine;
 use App\User;
+use App\InstallmentPlan;
 use App\Utils\BusinessUtil;
+use App\Utils\InstallmentUtil;
 use App\Utils\ContactUtil;
 use App\Utils\ModuleUtil;
 use App\Utils\ProductUtil;
@@ -36,7 +38,7 @@ class SellReturnController extends Controller
     /**
      * Constructor
      *
-     * @param  ProductUtils  $product
+      * @param  ProductUtil  $productUtil
      * @return void
      */
     public function __construct(ProductUtil $productUtil, TransactionUtil $transactionUtil, ContactUtil $contactUtil, BusinessUtil $businessUtil, ModuleUtil $moduleUtil)
@@ -156,10 +158,13 @@ class SellReturnController extends Controller
             }
 
 
-            return Datatables::of($sells, $is_zatca)
+            $zatcaInvoiceController = '\\Modules\\ZatcaIntegrationKsa\\Http\\Controllers\\ZatcaInvoiceController';
+            $zatcaDocumentClass = '\\Modules\\ZatcaIntegrationKsa\\Entities\\ZatcaDocument';
+
+            return Datatables::of($sells)
                 ->addColumn(
                     'action',
-                    function ($row) use ($is_zatca) {
+                    function ($row) use ($is_zatca, $zatcaInvoiceController) {
                         if ($is_zatca) {
                             if ($row->zatca_status == 'success') {
                                 return '<div class="btn-group">
@@ -170,18 +175,18 @@ class SellReturnController extends Controller
                                 </button>
                                 <ul class="dropdown-menu dropdown-menu-left" role="menu">
                                     <li>
-                                        <a class="download-xml" href="'.action([\Modules\ZatcaIntegrationKsa\Http\Controllers\ZatcaInvoiceController::class, 'downloadXml'], [$row->id]).'">
+                                        <a class="download-xml" href="'.action([$zatcaInvoiceController, 'downloadXml'], [$row->id]).'">
                                             <i class="fas fa-file-download"></i> '.__('zatcaintegrationksa::lang.download_xml').'
                                         </a>
                                     </li>
                                     <li>
-                                        <a class="download-a3-pdf" target="_blank"  href="'.action([\Modules\ZatcaIntegrationKsa\Http\Controllers\ZatcaInvoiceController::class, 'return_print_pdf'], [$row->id]).'">
+                                        <a class="download-a3-pdf" target="_blank"  href="'.action([$zatcaInvoiceController, 'return_print_pdf'], [$row->id]).'">
                                             <i class="fas fa-file-download"></i> '.__('zatcaintegrationksa::lang.download_a3_pdf').'
                                         </a>
                                     </li>
                                 </ul></div>';                            
                             } else {
-                                return '<a href="' . action([\Modules\ZatcaIntegrationKsa\Http\Controllers\ZatcaInvoiceController::class, 'sync_sale_return'], [$row->id]) . '" class="tw-dw-btn tw-dw-btn-xs tw-dw-btn-outline tw-dw-btn-info tw-w-max return_sale_sycs">' . __('zatcaintegrationksa::lang.sync') . '</a>';
+                                return '<a href="' . action([$zatcaInvoiceController, 'sync_sale_return'], [$row->id]) . '" class="tw-dw-btn tw-dw-btn-xs tw-dw-btn-outline tw-dw-btn-info tw-w-max return_sale_sycs">' . __('zatcaintegrationksa::lang.sync') . '</a>';
                             }
                         }
             $returnString = '<div class="btn-group">
@@ -268,7 +273,7 @@ class SellReturnController extends Controller
 
                     return '<span class="display_currency payment_due" data-currency_symbol="true" data-orig-value="' . $due . '">' . $due . '</sapn>';
                 })
-                ->editColumn('zatca_status', function ($row) use ($is_zatca) {
+                ->editColumn('zatca_status', function ($row) use ($is_zatca, $zatcaInvoiceController, $zatcaDocumentClass) {
                     $status = '';
                     if($is_zatca){
                         if (empty($row->zatca_status) || is_null($row->zatca_status)) {
@@ -276,18 +281,20 @@ class SellReturnController extends Controller
                         } elseif ($row->zatca_status == 'success') {
                             $status = '<small class="label bg-light-green tw-dw-btn-xs no-print">' . ucfirst($row->zatca_status) . '</small>';
                         } elseif ($row->zatca_status == 'failed') {
-                                $lastDoc = \Modules\ZatcaIntegrationKsa\Entities\ZatcaDocument::where('transaction_id', $row->id)
+                                $lastDoc = class_exists($zatcaDocumentClass)
+                                    ? $zatcaDocumentClass::where('transaction_id', $row->id)
                                     ->where('sent_to_zatca_status', 'failed')
                                     ->orderBy('created_at', 'desc')
                                     ->latest()
-                                    ->first();
+                                    ->first()
+                                    : null;
 
                                 if ($lastDoc && $lastDoc->response_source == 'self' && !empty($lastDoc->response)) {
                                     $safeMsg = htmlspecialchars($lastDoc->response, ENT_QUOTES, 'UTF-8');
                                     $status = '<small class="label bg-red tw-dw-btn-xs no-print mb-1">' . ucfirst($row->zatca_status) . '</small><br><span class="text-danger">' . $safeMsg . '</span>';
                                 } else if ($lastDoc) {
                                     $label = '<small class="label bg-red tw-dw-btn-xs no-print mb-1">' . ucfirst($row->zatca_status) . '</small>';
-                                    $button = '<a href="' . action([\Modules\ZatcaIntegrationKsa\Http\Controllers\ZatcaInvoiceController::class, 'showInvoiceError'], ['id' => $row->id]) . '" class="btn btn-xs btn-danger no-print mt-2 status_fail" style="margin-top: 10px;">' . e(__('zatcaintegrationksa::lang.view_error')) . '</a>';
+                                    $button = '<a href="' . action([$zatcaInvoiceController, 'showInvoiceError'], ['id' => $row->id]) . '" class="btn btn-xs btn-danger no-print mt-2 status_fail" style="margin-top: 10px;">' . e(__('zatcaintegrationksa::lang.view_error')) . '</a>';
                                     $status = $label . '<br>' . $button;
                                 }
                         }
@@ -356,7 +363,7 @@ class SellReturnController extends Controller
         }
 
         $sell = Transaction::where('business_id', $business_id)
-            ->with(['sell_lines', 'location', 'return_parent', 'contact', 'tax', 'sell_lines.sub_unit', 'sell_lines.product', 'sell_lines.product.unit'])
+            ->with(['sell_lines', 'location', 'return_parent', 'contact', 'tax', 'sell_lines.sub_unit', 'sell_lines.product', 'sell_lines.product.unit', 'sell_lines.variations', 'sell_lines.variations.product_variation'])
             ->find($id);
 
         foreach ($sell->sell_lines as $key => $value) {
@@ -368,8 +375,12 @@ class SellReturnController extends Controller
             $sell->sell_lines[$key]->formatted_qty = $this->transactionUtil->num_f($value->quantity, false, null, true);
         }
 
+        $installment_plan = InstallmentPlan::where('transaction_id', $sell->id)
+            ->where('status', 'active')
+            ->first();
+
         return view('sell_return.add')
-            ->with(compact('sell'));
+            ->with(compact('sell', 'installment_plan'));
     }
 
     /**
@@ -383,6 +394,10 @@ class SellReturnController extends Controller
         if (!auth()->user()->can('access_sell_return') && !auth()->user()->can('access_own_sell_return')) {
             abort(403, 'Unauthorized action.');
         }
+
+        $output = ['success' => 0,
+            'msg' => __('messages.something_went_wrong'),
+        ];
 
         try {
             $input = $request->except('_token');
@@ -401,22 +416,53 @@ class SellReturnController extends Controller
 
                 $sell_return = $this->transactionUtil->addSellReturn($input, $business_id, $user_id);
 
-                $receipt = $this->receiptContent($business_id, $sell_return->location_id, $sell_return->id);
-
                 // for zatca invoice response
                 $this->moduleUtil->getModuleData('after_sales_return', ['transaction' => $sell_return]);
 
                 DB::commit();
 
+                $receipt = ['is_enabled' => false,
+                    'print_type' => 'browser',
+                    'html_content' => null,
+                    'printer_config' => [],
+                    'data' => [],
+                ];
+
+                // Do not block return save if receipt rendering fails.
+                try {
+                    $receipt = $this->receiptContent($business_id, $sell_return->location_id, $sell_return->id);
+                } catch (\Throwable $receipt_exception) {
+                    \Log::emergency('File:' . $receipt_exception->getFile() . 'Line:' . $receipt_exception->getLine() . 'Message:' . $receipt_exception->getMessage());
+                }
+
                 $output = ['success' => 1,
                     'msg' => __('lang_v1.success'),
                     'receipt' => $receipt,
                 ];
-            }
-        } catch (\Exception $e) {
-            DB::rollBack();
 
-            if (get_class($e) == \App\Exceptions\PurchaseSellMismatch::class) {
+                $parent_sell = Transaction::find($sell_return->return_parent_id);
+                $installment_plan = ! empty($parent_sell)
+                    ? InstallmentPlan::where('transaction_id', $parent_sell->id)->where('status', 'active')->first()
+                    : null;
+
+                if (! empty($installment_plan)) {
+                    $installment_util = app(InstallmentUtil::class);
+                    $output['installment_plan_url'] = action(
+                        [\App\Http\Controllers\InstallmentPlanController::class, 'show'],
+                        [$installment_plan->id]
+                    ) . '?adjust=1';
+                    $output['installment_plan_warning'] = __('lang_v1.installment_plan_return_warning', [
+                        'amount' => $this->transactionUtil->num_f($sell_return->final_total),
+                        'invoice' => $parent_sell->invoice_no ?? '',
+                    ]);
+                }
+            }
+        } catch (\Throwable $e) {
+            if (DB::transactionLevel() > 0) {
+                DB::rollBack();
+            }
+
+            if ($e instanceof \App\Exceptions\PurchaseSellMismatch) {
                 $msg = $e->getMessage();
             } else {
                 \Log::emergency('File:' . $e->getFile() . 'Line:' . $e->getLine() . 'Message:' . $e->getMessage());

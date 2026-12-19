@@ -702,11 +702,17 @@
 body {
 	color: #000000;
 	font-family: 'Times New Roman', Times, serif;
+	margin: 0;
+	padding: 5px;
+}
+
+@page {
+	margin: 5px;
 }
 
 @media print {
 	* {
-    	font-size: 12px;
+	    	font-size: 15px;
     	font-family: 'Times New Roman';
     	word-break: break-all;
 	}
@@ -716,14 +722,14 @@ body {
 	}
 	
 	.headings{
-		font-size: 16px;
+		font-size: 17px;
 		font-weight: 700;
 		text-transform: uppercase;
 		white-space: nowrap;
 	}
 
 	.sub-headings{
-		font-size: 14px !important;
+		font-size: 15px !important;
 		font-weight: 700 !important;
 	}
 
@@ -755,8 +761,11 @@ body {
 	}
 
 	.ticket {
-	    width: 100%;
-	    max-width: 100%;
+	    width: calc(100% - 12px);
+	    max-width: calc(100% - 12px);
+		margin: 0 auto;
+		padding: 0;
+		box-sizing: border-box;
 	}
 
 	img {
@@ -801,6 +810,14 @@ body {
 .text-box {
 	width: 100%;
 	height: auto;
+}
+
+.ticket {
+	width: calc(100% - 12px);
+	max-width: calc(100% - 12px);
+	margin: 0 auto;
+	padding: 0;
+	box-sizing: border-box;
 }
 
 .textbox-info {

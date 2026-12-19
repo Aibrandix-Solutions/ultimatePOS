@@ -15,6 +15,13 @@
                             'data-error-msg' => __('lang_v1.required_advance_balance_not_available'),
                         ]) !!}
                     </div>
+                    <div class="col-md-12 mb-12 hide" id="advance_deduct_checkbox_wrapper" style="margin-top:4px;">
+                        <label style="font-weight: 600; cursor: pointer; color: #161160;">
+                            {!! Form::checkbox('deduct_from_advance', 1, false, ['id' => 'deduct_from_advance']) !!}
+                            Use Advance Balance to pay this bill
+                            <span id="advance_auto_deduct_text" style="color:#d97706; font-weight:700; margin-left:8px;"></span>
+                        </label>
+                    </div>
 
                     <div class="col-md-12 mb-12 apply_to_old_dues_wrapper" style="margin-top:6px;">
                         {!! Form::hidden('apply_payment_to_old_dues', 0) !!}
@@ -25,6 +32,19 @@
                         <small class="help-block" style="margin: 2px 0 0;">
                             If unchecked, payment reduces previous dues first (oldest first) and the current invoice will remain due.
                         </small>
+                    </div>
+
+                    <div class="col-md-12 mb-12 hide" id="pos_receipt_due_preview" style="margin-top:8px;">
+                        <div style="border: 1px dashed rgba(22,17,96,0.25); border-radius: 8px; background: #f8fafc; padding: 10px 12px;">
+                            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+                                <span style="font-weight:600; color:#111827;">Previous Due:</span>
+                                <span id="pos_receipt_previous_due" style="font-weight:700; color:#111827;">0</span>
+                            </div>
+                            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:6px;">
+                                <span style="font-weight:700; color:#161160;">Amount Payable:</span>
+                                <span id="pos_receipt_amount_payable" style="font-weight:700; color:#161160;">0</span>
+                            </div>
+                        </div>
                     </div>
                     <div class="col-md-7">
                         <div class="row">
@@ -260,7 +280,7 @@
                                         </div>
                                     </div>
                                     <div class="row">
-                                        <div class="col-md-4">
+                                        <div class="col-md-12">
                                             <div class="form-group" style="margin-bottom: 8px;">
                                                 {!! Form::label('installment_first_due_date', __('lang_v1.first_installment_due_date') . ':*') !!}
                                                 <div class="input-group">
@@ -286,7 +306,19 @@
                 </div>
             </div>
             <div class="modal-footer" style="background: #f8f9fa; border-radius: 0 0 12px 12px; border-top: 1px solid rgba(22,17,96,0.1);">
+                @if(!empty($pos_settings['enable_ebill_sms']))
+                    <div class="text-left" style="float:left; max-width: 280px; margin-right: 12px;">
+                        {!! Form::hidden('send_ebill_sms', 0, ['id' => 'send_ebill_sms']) !!}
+                        {!! Form::label('ebill_mobile', __('lang_v1.ebill_sms_number') . ':', ['class' => 'control-label', 'style' => 'margin:0; font-size:12px;']) !!}
+                        {!! Form::text('ebill_mobile', null, ['class' => 'form-control input-sm', 'id' => 'ebill_mobile', 'placeholder' => '07XXXXXXXX', 'autocomplete' => 'off', 'data-error-msg' => __('lang_v1.ebill_sms_number_missing')]) !!}
+                    </div>
+                @endif
                 <button type="button" class="btn btn-default" data-dismiss="modal" style="background: #b0b0b0; color: #374151; border: 1px solid #e5e7eb; padding: 8px 20px; border-radius: 6px; font-weight: 500;">@lang('messages.close')</button>
+                @if(!empty($pos_settings['enable_ebill_sms']))
+                    <button type="button" class="btn btn-info" id="pos-save-sms" style="background: linear-gradient(135deg, #161160 0%, #3d3580 100%); border: none; color: #ffffff; padding: 8px 16px; border-radius: 6px; font-weight: 600;" title="@lang('lang_v1.complete_and_sms_help')">
+                        <i class="fas fa-sms"></i> @lang('lang_v1.complete_and_sms')
+                    </button>
+                @endif
                 <button type="submit" class="btn btn-primary" id="pos-save" style="background: linear-gradient(135deg, #28b77b 0%, #20a16b 100%); border: 1px solid rgba(40,183,123,0.2); color: #ffffff; border: none; padding: 8px 20px; border-radius: 6px; font-weight: 600;">@lang('sale.complete_payment')</button>
             </div>
         </div><!-- /.modal-content -->

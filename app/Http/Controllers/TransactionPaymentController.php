@@ -8,10 +8,14 @@ use App\Events\TransactionPaymentAdded;
 use App\Events\TransactionPaymentUpdated;
 use App\Exceptions\AdvanceBalanceNotAvailable;
 use App\Exceptions\ChequePaymentNotAllowedForWalkInCustomer;
+use App\InstallmentPlan;
 use App\Transaction;
 use App\TransactionPayment;
+use App\Utils\CashRegisterUtil;
+use App\Utils\InstallmentUtil;
 use App\Utils\ModuleUtil;
 use App\Utils\TransactionUtil;
+use App\Utils\Util;
 use Datatables;
 use DB;
 use Illuminate\Http\Request;
@@ -22,16 +26,19 @@ class TransactionPaymentController extends Controller
 
     protected $moduleUtil;
 
+    protected $cashRegisterUtil;
+
     /**
      * Constructor
      *
      * @param  TransactionUtil  $transactionUtil
      * @return void
      */
-    public function __construct(TransactionUtil $transactionUtil, ModuleUtil $moduleUtil)
+    public function __construct(TransactionUtil $transactionUtil, ModuleUtil $moduleUtil, CashRegisterUtil $cashRegisterUtil)
     {
         $this->transactionUtil = $transactionUtil;
         $this->moduleUtil = $moduleUtil;
+        $this->cashRegisterUtil = $cashRegisterUtil;
     }
 
     /**
@@ -153,6 +160,14 @@ class TransactionPaymentController extends Controller
 
                     $inputs['transaction_type'] = $transaction->type;
                     event(new TransactionPaymentAdded($tp, $inputs));
+
+                    //Add payment movement to currently open register for the payer user.
+                    //Payments added on existing sell/opening_balance invoices are due collections.
+                    $register_transaction_type_override = null;
+                    if (in_array($transaction->type, ['sell', 'opening_balance'])) {
+                        $register_transaction_type_override = 'sell_due';
+                    }
+                    $this->cashRegisterUtil->addTransactionPaymentToRegister($transaction, $tp, $tp->created_by, $register_transaction_type_override);
                 }
 
                 //update payment status
@@ -567,15 +582,37 @@ class TransactionPaymentController extends Controller
                 $payment_types = $this->transactionUtil->payment_types($transaction->location, $show_advance);
 
                 $paid_amount = $this->transactionUtil->getTotalPaid($transaction_id);
-                $amount = $transaction->final_total - $paid_amount;
-                if ($amount < 0) {
-                    $amount = 0;
+                $installment_util = app(InstallmentUtil::class);
+                $transaction_total = (float) $transaction->final_total;
+                $sell_return_total = 0;
+
+                if ($transaction->type === 'sell') {
+                    $sell_return_total = $installment_util->getSellReturnTotal($transaction_id);
+                    $transaction_total = $installment_util->getEffectiveSaleTotal($transaction);
                 }
 
-                $amount_formated = $this->transactionUtil->num_f($amount);
+                $max_payable = $transaction_total - $paid_amount;
+                if ($max_payable < 0) {
+                    $max_payable = 0;
+                }
+
+                $default_amount = $max_payable;
+                $installment_plan = InstallmentPlan::where('transaction_id', $transaction_id)
+                    ->where('status', 'active')
+                    ->first();
+
+                if (! empty($installment_plan)) {
+                    $next_installment_amount = $installment_util->getNextPendingInstallmentAmount($installment_plan);
+                    if ($next_installment_amount !== null && $next_installment_amount > 0) {
+                        $default_amount = min($max_payable, $next_installment_amount);
+                    }
+                }
+
+                $amount_formated = $this->transactionUtil->num_f($max_payable);
+                $effective_total = $transaction_total;
 
                 $payment_line = new TransactionPayment();
-                $payment_line->amount = $amount;
+                $payment_line->amount = $default_amount;
                 $payment_line->method = 'cash';
                 $payment_line->paid_on = \Carbon::now()->toDateTimeString();
 
@@ -583,7 +620,7 @@ class TransactionPaymentController extends Controller
                 $accounts = $this->moduleUtil->accountsDropdown($business_id, true, false, true);
 
                 $view = view('transaction_payment.payment_row')
-                ->with(compact('transaction', 'payment_types', 'payment_line', 'amount_formated', 'accounts'))->render();
+                ->with(compact('transaction', 'payment_types', 'payment_line', 'amount_formated', 'accounts', 'max_payable', 'effective_total', 'sell_return_total'))->render();
 
                 $output = ['status' => 'due',
                     'view' => $view, ];
@@ -632,17 +669,25 @@ class TransactionPaymentController extends Controller
                     'contacts.id as contact_id'
                     );
             } elseif ($due_payment_type == 'sell') {
+                $customer_paid_sql = Util::sqlPaymentCountsTowardContactDue();
                 $query->select(
                     DB::raw("SUM(IF(t.type = 'sell' AND t.status = 'final', final_total, 0)) as total_invoice"),
-                    DB::raw("SUM(IF(t.type = 'sell' AND t.status = 'final', (SELECT COALESCE(SUM(IF(is_return = 1,-1*amount,amount)), 0) FROM transaction_payments WHERE transaction_payments.transaction_id=t.id AND (transaction_payments.method != 'cheque' OR transaction_payments.cheque_status = 'cleared')), 0)) as total_paid"),
+                    DB::raw("SUM(IF(t.type = 'sell' AND t.status = 'final', (SELECT COALESCE(SUM(IF(is_return = 1,-1*amount,amount)), 0) FROM transaction_payments WHERE transaction_payments.transaction_id=t.id AND {$customer_paid_sql}), 0)) as total_paid"),
+                    DB::raw("SUM(IF(t.type = 'ledger_discount', t.final_total, 0)) as total_ledger_discount"),
+                    DB::raw("SUM(IF(t.type = 'sell_return', final_total, 0)) as total_sell_return"),
+                    DB::raw("SUM(IF(t.type = 'sell_return', (SELECT COALESCE(SUM(amount), 0) FROM transaction_payments WHERE transaction_payments.transaction_id=t.id AND {$customer_paid_sql}), 0)) as sell_return_paid"),
                     'contacts.name',
                     'contacts.supplier_business_name',
                     'contacts.id as contact_id'
                 );
             } elseif ($due_payment_type == 'sell_return') {
+                $customer_paid_sql = Util::sqlPaymentCountsTowardContactDue();
                 $query->select(
+                    DB::raw("SUM(IF(t.type = 'sell' AND t.status = 'final', final_total, 0)) as total_invoice"),
+                    DB::raw("SUM(IF(t.type = 'sell' AND t.status = 'final', (SELECT COALESCE(SUM(IF(is_return = 1,-1*amount,amount)), 0) FROM transaction_payments WHERE transaction_payments.transaction_id=t.id AND {$customer_paid_sql}), 0)) as total_paid"),
+                    DB::raw("SUM(IF(t.type = 'ledger_discount', t.final_total, 0)) as total_ledger_discount"),
                     DB::raw("SUM(IF(t.type = 'sell_return', final_total, 0)) as total_sell_return"),
-                    DB::raw("SUM(IF(t.type = 'sell_return', (SELECT COALESCE(SUM(amount), 0) FROM transaction_payments WHERE transaction_payments.transaction_id=t.id AND (transaction_payments.method != 'cheque' OR transaction_payments.cheque_status = 'cleared')), 0)) as total_return_paid"),
+                    DB::raw("SUM(IF(t.type = 'sell_return', (SELECT COALESCE(SUM(amount), 0) FROM transaction_payments WHERE transaction_payments.transaction_id=t.id AND {$customer_paid_sql}), 0)) as total_return_paid"),
                     'contacts.name',
                     'contacts.supplier_business_name',
                     'contacts.id as contact_id'
@@ -650,9 +695,12 @@ class TransactionPaymentController extends Controller
             }
 
             //Query for opening balance details
+            $opening_balance_paid_sql = in_array($due_payment_type, ['sell', 'sell_return'])
+                ? Util::sqlPaymentCountsTowardContactDue()
+                : Util::sqlPaymentCountsAsClearedOnly();
             $query->addSelect(
                 DB::raw("SUM(IF(t.type = 'opening_balance', final_total, 0)) as opening_balance"),
-                DB::raw("SUM(IF(t.type = 'opening_balance', (SELECT COALESCE(SUM(amount), 0) FROM transaction_payments WHERE transaction_payments.transaction_id=t.id AND (transaction_payments.method != 'cheque' OR transaction_payments.cheque_status = 'cleared')), 0)) as opening_balance_paid")
+                DB::raw("SUM(IF(t.type = 'opening_balance', (SELECT COALESCE(SUM(amount), 0) FROM transaction_payments WHERE transaction_payments.transaction_id=t.id AND {$opening_balance_paid_sql}), 0)) as opening_balance_paid")
             );
             $contact_details = $query->first();
 
@@ -666,19 +714,28 @@ class TransactionPaymentController extends Controller
                                     $contact_details->total_return_paid;
             } elseif ($due_payment_type == 'sell') {
                 $contact_details->total_invoice = empty($contact_details->total_invoice) ? 0 : $contact_details->total_invoice;
+                $contact_details->total_paid = empty($contact_details->total_paid) ? 0 : $contact_details->total_paid;
+                $contact_details->total_ledger_discount = empty($contact_details->total_ledger_discount) ? 0 : $contact_details->total_ledger_discount;
 
-                $payment_line->amount = $contact_details->total_invoice -
-                                    $contact_details->total_paid;
+                $contact_details->opening_balance = ! empty($contact_details->opening_balance) ? $contact_details->opening_balance : 0;
+                $contact_details->opening_balance_paid = ! empty($contact_details->opening_balance_paid) ? $contact_details->opening_balance_paid : 0;
+                $ob_due = $contact_details->opening_balance - $contact_details->opening_balance_paid;
+
+                $payment_line->amount = max(0, $contact_details->total_invoice -
+                                    $contact_details->total_paid - $contact_details->total_ledger_discount + $ob_due);
             } elseif ($due_payment_type == 'sell_return') {
-                $payment_line->amount = $contact_details->total_sell_return -
-                                    $contact_details->total_return_paid;
+                $contact_details->total_sell_return = empty($contact_details->total_sell_return) ? 0 : $contact_details->total_sell_return;
+                $contact_details->total_return_paid = empty($contact_details->total_return_paid) ? 0 : $contact_details->total_return_paid;
+
+                $payment_line->amount = max(0, $contact_details->total_sell_return -
+                                    $contact_details->total_return_paid);
             }
 
             //If opening balance due exists add to payment amount
             $contact_details->opening_balance = ! empty($contact_details->opening_balance) ? $contact_details->opening_balance : 0;
             $contact_details->opening_balance_paid = ! empty($contact_details->opening_balance_paid) ? $contact_details->opening_balance_paid : 0;
             $ob_due = $contact_details->opening_balance - $contact_details->opening_balance_paid;
-            if ($ob_due > 0) {
+            if ($ob_due > 0 && !in_array($due_payment_type, ['sell', 'sell_return'])) {
                 $payment_line->amount += $ob_due;
             }
 
@@ -694,8 +751,18 @@ class TransactionPaymentController extends Controller
             //Accounts
             $accounts = $this->moduleUtil->accountsDropdown($business_id, true);
 
+            // For sell_return: calculate existing sale due so modal can offer the 'deduct from due' option
+            $sale_due_amount = 0;
+            if ($due_payment_type == 'sell_return') {
+                $contact_details->total_invoice = empty($contact_details->total_invoice) ? 0 : $contact_details->total_invoice;
+                $contact_details->total_paid    = empty($contact_details->total_paid) ? 0 : $contact_details->total_paid;
+                $contact_details->total_ledger_discount = empty($contact_details->total_ledger_discount) ? 0 : $contact_details->total_ledger_discount;
+                $ob = ($contact_details->opening_balance ?? 0) - ($contact_details->opening_balance_paid ?? 0);
+                $sale_due_amount = max(0, $contact_details->total_invoice - $contact_details->total_paid - $contact_details->total_ledger_discount + $ob);
+            }
+
             return view('transaction_payment.pay_supplier_due_modal')
-                        ->with(compact('contact_details', 'payment_types', 'payment_line', 'due_payment_type', 'ob_due', 'amount_formated', 'accounts'));
+                        ->with(compact('contact_details', 'payment_types', 'payment_line', 'due_payment_type', 'ob_due', 'amount_formated', 'accounts', 'sale_due_amount'));
         }
     }
 
@@ -719,8 +786,94 @@ class TransactionPaymentController extends Controller
             $previous_due = $this->getContactDueAmountByType($contact_id, $due_payment_type, $business_id);
             $amount_paid = $this->transactionUtil->num_uf($request->input('amount'));
 
+            // If the user chose to deduct the return credit from the customer's existing sale due,
+            // we need to perform two actions:
+            // 1. Pay the 'sell' transactions (reduces what the customer owes).
+            // 2. Pay the 'sell_return' transactions (marks the return credit as "used/cleared").
+            $return_credit_action = $request->input('return_credit_action', 'pay_back');
+            $is_deduction = ($due_payment_type === 'sell_return' && $return_credit_action === 'deduct_from_due');
+
             DB::beginTransaction();
-            $tp = $this->transactionUtil->payContact($request);
+
+            if ($is_deduction) {
+                // Only offset up to the customer's gross sale due. Any excess return credit
+                // must remain as sell_return due (refundable), not advance balance.
+                $sale_due_amount = $this->getContactGrossSaleDueAmount($contact_id, $business_id);
+                $deduct_amount = min($amount_paid, $sale_due_amount);
+
+                if ($deduct_amount <= 0) {
+                    throw new \Exception(__('lang_v1.no_due_balance_to_offset'));
+                }
+
+                $request->merge([
+                    'amount' => $this->transactionUtil->num_f($deduct_amount),
+                    'suppress_excess_advance' => true,
+                    'due_payment_type' => 'sell',
+                ]);
+                $tp_sell = $this->transactionUtil->payContact($request);
+
+                // Mark the same portion of return credit as applied against sale due.
+                $request->merge(['due_payment_type' => 'sell_return']);
+                $tp_return = $this->transactionUtil->payContact($request);
+
+                $tp = $tp_sell; // Use the sell payment as the primary reference for the register
+            } else {
+                $tp = $this->transactionUtil->payContact($request);
+            }
+
+            //Skip register recording for deductions — no physical cash moves.
+            //Deduction is a paper offset (return credit cancels sale due).
+            if (!$is_deduction) {
+                //payContact creates child payments allocated to actual due transactions.
+                //Push each allocated child payment to register movement.
+                $allocated_payments = TransactionPayment::where('parent_id', $tp->id)
+                    ->whereNotNull('transaction_id')
+                    ->with('transaction')
+                    ->get();
+
+                $total_allocated = $allocated_payments->sum('amount');
+
+                foreach ($allocated_payments as $allocated_payment) {
+                    if (!empty($allocated_payment->transaction)) {
+                        //Payments allocated to existing sell/opening_balance invoices are due collections.
+                        $register_transaction_type_override = null;
+                        if (in_array($allocated_payment->transaction->type, ['sell', 'opening_balance'])) {
+                            $register_transaction_type_override = 'sell_due';
+                        }
+                        $this->cashRegisterUtil->addTransactionPaymentToRegister(
+                            $allocated_payment->transaction,
+                            $allocated_payment,
+                            $allocated_payment->created_by,
+                            $register_transaction_type_override
+                        );
+                    }
+                }
+
+                // Also record the PARENT payment into the register for the advance/excess portion.
+                // This covers:
+                // (a) Pure advance payments (no due invoices, full amount is advance balance)
+                // (b) Excess payments (some allocated to invoices, rest goes to advance balance)
+                // (c) Pay-back to customer for sell_return (no allocation — full amount is cash-out)
+                $advance_amount = $tp->amount - $total_allocated;
+                if ($advance_amount > 0.001) {
+                    // Build a synthetic transaction stub for the register entry
+                    // so the correct credit/debit type is determined by contact type.
+                    $contact_for_register = Contact::find($contact_id);
+                    $synthetic_transaction = (object) [
+                        'type' => ($contact_for_register && $contact_for_register->type === 'supplier') ? 'purchase' : 'sell',
+                        'contact_id' => $contact_id,
+                        'id' => null,
+                    ];
+                    // Clone the payment object and set amount to the advance portion only
+                    $advance_payment_entry = clone $tp;
+                    $advance_payment_entry->amount = $advance_amount;
+                    $this->cashRegisterUtil->addTransactionPaymentToRegister(
+                        $synthetic_transaction,
+                        $advance_payment_entry,
+                        $tp->created_by
+                    );
+                }
+            }
 
             $pos_settings = ! empty(session()->get('business.pos_settings')) ? json_decode(session()->get('business.pos_settings'), true) : [];
             $enable_cash_denomination_for_payment_methods = ! empty($pos_settings['enable_cash_denomination_for_payment_methods']) ? $pos_settings['enable_cash_denomination_for_payment_methods'] : [];
@@ -744,6 +897,21 @@ class TransactionPaymentController extends Controller
             }
 
             DB::commit();
+
+            // After commit, safely sync all active installment plans for this customer.
+            // This ensures all child transaction_payments are readable from the DB.
+            try {
+                $installmentUtil = app(\App\Utils\InstallmentUtil::class);
+                $active_plans = \App\InstallmentPlan::whereHas('transaction', function ($q) use ($contact_id) {
+                    $q->where('contact_id', $contact_id);
+                })->where('status', 'active')->get();
+
+                foreach ($active_plans as $plan) {
+                    $installmentUtil->syncPlanPaymentStatus($plan);
+                }
+            } catch (\Exception $e) {
+                \Log::emergency('Installment sync failed: ' . $e->getMessage());
+            }
 
             $output = [
                 'success' => true,
@@ -832,16 +1000,23 @@ class TransactionPaymentController extends Controller
                 DB::raw("SUM(IF(t.type = 'purchase', (SELECT COALESCE(SUM(amount), 0) FROM transaction_payments WHERE transaction_payments.transaction_id=t.id AND (transaction_payments.method != 'cheque' OR transaction_payments.cheque_status = 'cleared')), 0)) as total_paid")
             );
         } else {
-            // default to sell
+            // default to sell – include sell_return so credit notes reduce the due
+            $customer_paid_sql = Util::sqlPaymentCountsTowardContactDue();
             $query->select(
                 DB::raw("SUM(IF(t.type = 'sell' AND t.status = 'final', final_total, 0)) as total_invoice"),
-                DB::raw("SUM(IF(t.type = 'sell' AND t.status = 'final', (SELECT COALESCE(SUM(IF(is_return = 1,-1*amount,amount)), 0) FROM transaction_payments WHERE transaction_payments.transaction_id=t.id AND (transaction_payments.method != 'cheque' OR transaction_payments.cheque_status = 'cleared')), 0)) as total_paid")
+                DB::raw("SUM(IF(t.type = 'sell', (SELECT SUM(IF(is_return = 1, -1*amount, amount)) FROM transaction_payments WHERE transaction_payments.transaction_id=t.id AND {$customer_paid_sql}), 0)) as total_paid"),
+                DB::raw("SUM(IF(t.type = 'ledger_discount', t.final_total, 0)) as total_ledger_discount"),
+                DB::raw("SUM(IF(t.type = 'sell_return', final_total, 0)) as total_sell_return"),
+                DB::raw("SUM(IF(t.type = 'sell_return', (SELECT COALESCE(SUM(amount), 0) FROM transaction_payments WHERE transaction_payments.transaction_id=t.id AND {$customer_paid_sql}), 0)) as sell_return_paid")
             );
         }
 
+        $opening_balance_paid_sql = $due_payment_type === 'purchase'
+            ? Util::sqlPaymentCountsAsClearedOnly()
+            : Util::sqlPaymentCountsTowardContactDue();
         $query->addSelect(
             DB::raw("SUM(IF(t.type = 'opening_balance', final_total, 0)) as opening_balance"),
-            DB::raw("SUM(IF(t.type = 'opening_balance', (SELECT COALESCE(SUM(amount), 0) FROM transaction_payments WHERE transaction_payments.transaction_id=t.id AND (transaction_payments.method != 'cheque' OR transaction_payments.cheque_status = 'cleared')), 0)) as opening_balance_paid")
+            DB::raw("SUM(IF(t.type = 'opening_balance', (SELECT COALESCE(SUM(amount), 0) FROM transaction_payments WHERE transaction_payments.transaction_id=t.id AND {$opening_balance_paid_sql}), 0)) as opening_balance_paid")
         );
 
         $details = $query->first();
@@ -854,8 +1029,23 @@ class TransactionPaymentController extends Controller
 
         if ($due_payment_type === 'purchase') {
             $due = (float) (($details->total_purchase ?? 0) - ($details->total_paid ?? 0));
-        } else {
-            $due = (float) (($details->total_invoice ?? 0) - ($details->total_paid ?? 0));
+        } elseif ($due_payment_type === 'sell') {
+            $total_sell_return = (float) ($details->total_sell_return ?? 0);
+            $sell_return_paid = (float) ($details->sell_return_paid ?? 0);
+            $sell_return_due = $total_sell_return - $sell_return_paid;
+
+            $due = (float) (($details->total_invoice ?? 0) - ($details->total_paid ?? 0) - ($details->total_ledger_discount ?? 0) + $ob_due - $sell_return_due);
+            $due = max(0, $due);
+            $ob_due = 0; // Already added
+        } elseif ($due_payment_type === 'sell_return') {
+            $total_sell_return = (float) ($details->total_sell_return ?? 0);
+            $sell_return_paid = (float) ($details->sell_return_paid ?? 0);
+            $sell_return_due = $total_sell_return - $sell_return_paid;
+            $total_ledger_discount = (float) ($details->total_ledger_discount ?? 0);
+
+            $sale_due = (float) (($details->total_invoice ?? 0) - ($details->total_paid ?? 0) - $total_ledger_discount + $ob_due);
+            $due = max(0, $sell_return_due - $sale_due);
+            $ob_due = 0; // Already handled in sale_due
         }
 
         if ($ob_due > 0) {
@@ -863,6 +1053,35 @@ class TransactionPaymentController extends Controller
         }
 
         return $due;
+    }
+
+    /**
+     * Gross sale due before netting sell-return credit (used for return-credit offset).
+     */
+    private function getContactGrossSaleDueAmount($contact_id, $business_id)
+    {
+        $customer_paid_sql = Util::sqlPaymentCountsTowardContactDue();
+        $opening_balance_paid_sql = Util::sqlPaymentCountsTowardContactDue();
+
+        $details = Contact::where('contacts.id', $contact_id)
+            ->where('contacts.business_id', $business_id)
+            ->leftJoin('transactions as t', 'contacts.id', '=', 't.contact_id')
+            ->select(
+                DB::raw("SUM(IF(t.type = 'sell' AND t.status = 'final', final_total, 0)) as total_invoice"),
+                DB::raw("SUM(IF(t.type = 'sell' AND t.status = 'final', (SELECT COALESCE(SUM(IF(is_return = 1,-1*amount,amount)), 0) FROM transaction_payments WHERE transaction_payments.transaction_id=t.id AND {$customer_paid_sql}), 0)) as total_paid"),
+                DB::raw("SUM(IF(t.type = 'ledger_discount', t.final_total, 0)) as total_ledger_discount"),
+                DB::raw("SUM(IF(t.type = 'opening_balance', final_total, 0)) as opening_balance"),
+                DB::raw("SUM(IF(t.type = 'opening_balance', (SELECT COALESCE(SUM(amount), 0) FROM transaction_payments WHERE transaction_payments.transaction_id=t.id AND {$opening_balance_paid_sql}), 0)) as opening_balance_paid")
+            )
+            ->first();
+
+        if (empty($details)) {
+            return 0;
+        }
+
+        $ob_due = (float) (($details->opening_balance ?? 0) - ($details->opening_balance_paid ?? 0));
+
+        return max(0, (float) (($details->total_invoice ?? 0) - ($details->total_paid ?? 0) - ($details->total_ledger_discount ?? 0) + $ob_due));
     }
 
     /**

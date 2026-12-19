@@ -8,6 +8,7 @@ use App\BusinessLocation;
 use App\Contact;
 use App\CustomerGroup;
 use App\Product;
+use App\ProductBatch;
 use App\PurchaseLine;
 use App\TaxRate;
 use App\Transaction;
@@ -20,6 +21,7 @@ use App\Variation;
 use Excel;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Spatie\Activitylog\Models\Activity;
 use Yajra\DataTables\Facades\DataTables;
 use App\Events\PurchaseCreatedOrModified;
@@ -391,7 +393,7 @@ class PurchaseController extends Controller
 
                 $enable_inline_tax = $request->session()->get('business.enable_inline_tax') == 1;
                 $tax_amounts = TaxRate::where('business_id', $business_id)
-                    ->select('id', 'amount')
+                    ->select('id', 'amount', 'calculation_type')
                     ->get()
                     ->keyBy('id');
 
@@ -437,7 +439,8 @@ class PurchaseController extends Controller
                         if (! empty($candidate_tax_id) && ! empty($tax_amounts[$candidate_tax_id])) {
                             $purchase_line_tax_id = $candidate_tax_id;
                             $tax_rate = (float) $tax_amounts[$purchase_line_tax_id]->amount;
-                            $item_tax = ($tax_rate / 100) * $purchase_price;
+                            $tax_type = $tax_amounts[$purchase_line_tax_id]->calculation_type ?? 'percentage';
+                            $item_tax = $tax_type == 'fixed' ? $tax_rate : ($tax_rate / 100) * $purchase_price;
                             $purchase_price_inc_tax = $purchase_price + $item_tax;
                         }
                     }
@@ -658,14 +661,6 @@ class PurchaseController extends Controller
         //Check if subscribed or not
         if (! $this->moduleUtil->isSubscribed($business_id)) {
             return $this->moduleUtil->expiredResponse(action([\App\Http\Controllers\PurchaseController::class, 'index']));
-        }
-
-        //Check if the transaction can be edited or not.
-        $edit_days = request()->session()->get('business.transaction_edit_days');
-        if (! $this->transactionUtil->canBeEdited($id, $edit_days)) {
-            return back()
-                ->with('status', ['success' => 0,
-                    'msg' => __('messages.transaction_edit_not_allowed', ['days' => $edit_days]), ]);
         }
 
         //Check if return exist then not allowed
@@ -1199,6 +1194,69 @@ class PurchaseController extends Controller
 
                 $last_purchase_line = $this->getLastPurchaseLine($variation_id, $location_id, $supplier_id);
 
+                // Auto-assign next batch number for the batch-pricing UI, unless the user
+                // chose "standard restock" or is refilling an existing batch bucket.
+                $skip_batch_for_row = $request->boolean('skip_batch');
+                $next_batch_number = null;
+                $refill_product_batch_id = null;
+                $refill_batch_label = null;
+                $enable_batch_pricing = $request->session()->get('business.enable_batch_pricing');
+
+                $product_batch_id = $request->input('product_batch_id');
+                $batch_details = null;
+                if ($enable_batch_pricing && !empty($product_batch_id) && Schema::hasTable('product_batches')
+                    && !empty($variation_id) && $variation_id !== '0' && !empty($location_id)) {
+                    $pb = ProductBatch::where('id', $product_batch_id)
+                        ->where('business_id', $business_id)
+                        ->where('product_id', $product_id)
+                        ->where('variation_id', $variation_id)
+                        ->where('location_id', $location_id)
+                        ->first();
+                    if ($pb) {
+                        $refill_product_batch_id = $pb->id;
+                        $refill_batch_label = $pb->batch_label;
+                        $batch_details = $pb;
+                        $v = $variations->first();
+                        if ($v && $batch_details->sell_price_exc_tax === null) {
+                            $batch_details->sell_price_exc_tax = $v->default_sell_price;
+                            if ($batch_details->sell_price_inc_tax === null) {
+                                $batch_details->sell_price_inc_tax = $v->sell_price_inc_tax;
+                            }
+                            if ($batch_details->profit_margin === null) {
+                                $batch_details->profit_margin = $v->profit_percent;
+                            }
+                            $batch_details->save();
+                        }
+                    }
+                }
+
+                if ($enable_batch_pricing && !empty($variation_id) && $variation_id !== '0' && !empty($location_id) && !$skip_batch_for_row && empty($refill_product_batch_id)) {
+                    if (Schema::hasTable('product_batches')) {
+                        $next_batch_number = ProductBatch::nextBatchLabel(
+                            (int) $business_id,
+                            (int) $product_id,
+                            (int) $variation_id,
+                            (int) $location_id
+                        );
+
+                        // If we are about to create a NEW batch (e.g. Batch 2), we should first "snapshot"
+                        // the current global price into a Batch 1 record to freeze it for legacy stock.
+                        $v = $variations->first();
+                        if ($v) {
+                            ProductBatch::firstOrCreateBatchOne(
+                                (int)$business_id, 
+                                (int)$product_id, 
+                                (int)$variation_id, 
+                                (int)$location_id, 
+                                null,
+                                null
+                            );
+                        }
+                    } else {
+                        $next_batch_number = PurchaseLine::nextBatchNumber($product_id, $variation_id, $location_id);
+                    }
+                }
+
                 return view('purchase.partials.purchase_entry_row')
                     ->with(compact(
                         'product',
@@ -1210,10 +1268,168 @@ class PurchaseController extends Controller
                         'hide_tax',
                         'sub_units',
                         'is_purchase_order',
-                        'last_purchase_line'
+                        'last_purchase_line',
+                        'enable_batch_pricing',
+                        'next_batch_number',
+                        'skip_batch_for_row',
+                        'refill_product_batch_id',
+                        'refill_batch_label',
+                        'batch_details'
                     ));
             }
         }
+    }
+
+    /**
+     * Checks whether a given variation already has batches at a location.
+     * Powers the "This product already exists. Add as a new batch?" prompt in the purchase form.
+     *
+     * @return \Illuminate\Http\JsonResponse
+     */
+    public function checkBatch(Request $request)
+    {
+        if (!$request->ajax()) {
+            return response()->json(['success' => false]);
+        }
+
+        $business_id = $request->session()->get('user.business_id');
+        $variation_id = $request->input('variation_id');
+        $product_id = $request->input('product_id');
+        $location_id = $request->input('location_id');
+
+        if (empty($variation_id) || empty($product_id) || empty($location_id)) {
+            return response()->json(['success' => true, 'has_batches' => false, 'batches' => []]);
+        }
+
+        $has_product_batches_table = Schema::hasTable('product_batches');
+        $batches = collect();
+        $next_batch_number = null;
+
+        // First: try the new product_batches table
+        if ($has_product_batches_table) {
+            $batches = ProductBatch::where('business_id', $business_id)
+                ->where('location_id', $location_id)
+                ->where('product_id', $product_id)
+                ->where('variation_id', $variation_id)
+                ->orderBy('id')
+                ->get()
+                ->map(function ($pb) {
+                    $remaining = ProductBatch::remainingStock((int) $pb->id);
+
+                    return [
+                        'id' => $pb->id,
+                        'batch_number' => $pb->batch_label,
+                        'batch_label' => $pb->batch_label,
+                        'remaining' => $remaining,
+                        'batch_selling_price_inc_tax' => $pb->sell_price_inc_tax,
+                        'profit_margin' => $pb->profit_margin,
+                    ];
+                });
+
+            // Check for legacy stock (not explicitly assigned to a batch)
+            $legacy_stock_query = PurchaseLine::join('transactions as t', 't.id', '=', 'purchase_lines.transaction_id')
+                ->where('t.business_id', $business_id)
+                ->where('t.location_id', $location_id)
+                ->where('purchase_lines.variation_id', $variation_id)
+                ->whereNull('purchase_lines.batch_id');
+
+            $legacy_qty = (clone $legacy_stock_query)
+                ->selectRaw('SUM(purchase_lines.quantity - (purchase_lines.quantity_sold + purchase_lines.quantity_adjusted + purchase_lines.quantity_returned + purchase_lines.mfg_quantity_used)) as remaining')
+                ->value('remaining');
+
+            if ($legacy_qty > 0) {
+                // Self-healing: ensure Batch 1 exists in product_batches
+                $variation = \App\Variation::find($variation_id);
+                $final_legacy_price = ($variation->min_sell_price_inc_tax > 0) ? $variation->min_sell_price_inc_tax : $variation->sell_price_inc_tax;
+
+                $b1 = ProductBatch::firstOrCreateBatchOne(
+                    (int)$business_id,
+                    (int)$product_id,
+                    (int)$variation_id,
+                    (int)$location_id,
+                    $final_legacy_price,
+                    $variation->profit_percent
+                );
+
+                // Add Batch 1 to the list if not already present
+                $has_batch1 = $batches->contains(function($b) {
+                    return $b['batch_label'] === 'Batch 1';
+                });
+
+                if (!$has_batch1) {
+                    $batches->prepend([
+                        'id' => $b1->id,
+                        'batch_number' => 'Batch 1',
+                        'batch_label' => 'Batch 1',
+                        'remaining' => (float) $legacy_qty,
+                        'batch_selling_price_inc_tax' => $b1->sell_price_inc_tax,
+                        'profit_margin' => $b1->profit_margin,
+                    ]);
+                }
+            }
+            
+            $batches = $batches->values();
+
+            $next_batch_number = ProductBatch::nextBatchLabel(
+                (int) $business_id,
+                (int) $product_id,
+                (int) $variation_id,
+                (int) $location_id
+            );
+        }
+
+        // Fallback: if product_batches table doesn't exist OR has no rows for
+        // this variation, check legacy batches stored in purchase_lines.
+        if ($batches->isEmpty()) {
+            $legacy_batches = PurchaseLine::join('transactions as t', 't.id', '=', 'purchase_lines.transaction_id')
+                ->where('t.business_id', $business_id)
+                ->where('t.location_id', $location_id)
+                ->whereIn('t.type', ['purchase', 'opening_stock', 'purchase_transfer'])
+                ->where('purchase_lines.variation_id', $variation_id)
+                ->whereNotNull('purchase_lines.batch_number')
+                ->where('purchase_lines.batch_number', '!=', '')
+                ->select([
+                    'purchase_lines.id',
+                    'purchase_lines.batch_number',
+                    'purchase_lines.purchase_price',
+                    'purchase_lines.batch_selling_price_inc_tax',
+                    'purchase_lines.quantity',
+                    'purchase_lines.quantity_sold',
+                    'purchase_lines.quantity_adjusted',
+                    'purchase_lines.quantity_returned',
+                    'purchase_lines.mfg_quantity_used',
+                    't.transaction_date',
+                    't.ref_no',
+                ])
+                ->orderByDesc('purchase_lines.id')
+                ->limit(20)
+                ->get()
+                ->map(function ($b) {
+                    $b->remaining = (float) ($b->quantity - $b->quantity_sold - $b->quantity_adjusted - $b->quantity_returned - $b->mfg_quantity_used);
+
+                    return $b;
+                })
+                ->values();
+
+            if ($legacy_batches->isNotEmpty()) {
+                $batches = $legacy_batches;
+            }
+
+            // Use legacy next batch number if the product_batches table result was empty
+            if (empty($next_batch_number) || $next_batch_number === 'Batch 1') {
+                $legacy_next = PurchaseLine::nextBatchNumber($product_id, $variation_id, $location_id);
+                if (!empty($legacy_next)) {
+                    $next_batch_number = $legacy_next;
+                }
+            }
+        }
+
+        return response()->json([
+            'success' => true,
+            'has_batches' => $batches->isNotEmpty(),
+            'next_batch_number' => $next_batch_number,
+            'batches' => $batches,
+        ]);
     }
 
     /**
@@ -1513,13 +1729,6 @@ class PurchaseController extends Controller
         if (! auth()->user()->can('purchase.update') && ! auth()->user()->can('purchase.update_status')) {
             abort(403, 'Unauthorized action.');
         }
-        //Check if the transaction can be edited or not.
-        $edit_days = request()->session()->get('business.transaction_edit_days');
-        if (! $this->transactionUtil->canBeEdited($request->input('purchase_id'), $edit_days)) {
-            return ['success' => 0,
-                'msg' => __('messages.transaction_edit_not_allowed', ['days' => $edit_days]), ];
-        }
-
         try {
             $business_id = request()->session()->get('user.business_id');
 

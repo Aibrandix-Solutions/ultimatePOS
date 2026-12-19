@@ -435,7 +435,7 @@ class BusinessController extends Controller
             $checkboxes = ['enable_editing_product_from_purchase',
                 'enable_inline_tax',
                 'enable_brand', 'enable_category', 'enable_sub_category', 'enable_price_tax', 'enable_purchase_status',
-                'enable_lot_number', 'enable_racks', 'enable_row', 'enable_position', 'enable_sub_units', ];
+                'enable_lot_number', 'enable_batch_pricing', 'enable_racks', 'enable_row', 'enable_position', 'enable_sub_units', ];
             foreach ($checkboxes as $value) {
                 $business_details[$value] = ! empty($request->input($value)) && $request->input($value) == 1 ? 1 : 0;
             }
@@ -492,6 +492,9 @@ class BusinessController extends Controller
             $submitted_sms_settings = $business_details['sms_settings'] ?? [];
             $existing_sms_settings = ! empty($business->sms_settings) ? $business->sms_settings : [];
             foreach ($submitted_sms_settings as $key => $value) {
+                if ($key === 'smslenz_use_demo') {
+                    continue;
+                }
                 if (empty($value) && ! empty($existing_sms_settings[$key])) {
                     $submitted_sms_settings[$key] = $existing_sms_settings[$key];
                 }
@@ -631,11 +634,32 @@ class BusinessController extends Controller
 
             $data = [
                 'sms_settings' => $sms_settings,
-                'mobile_number' => $sms_settings['test_number'],
+                'mobile_number' => $sms_settings['test_number'] ?? '',
                 'sms_body' => 'This is a test SMS',
             ];
             if (! empty($sms_settings['test_number'])) {
                 $response = $this->businessUtil->sendSms($data);
+                if ($response === false) {
+                    return [
+                        'success' => 0,
+                        'msg' => __('lang_v1.sms_settings_incomplete'),
+                    ];
+                }
+
+                if (is_array($response) && array_key_exists('success', $response)) {
+                    $ok = ! empty($response['success']);
+                    $msg = $response['message'] ?? ($ok ? 'SMS sent successfully' : 'SMS sending failed');
+                    if ($ok && ! empty($response['data']['sms_credit_balance'])) {
+                        $msg .= ' | Credit: ' . $response['data']['sms_credit_balance'];
+                    }
+
+                    return [
+                        'success' => $ok,
+                        'msg' => $msg,
+                        'data' => $response,
+                    ];
+                }
+
                 $parameter_type = isset($sms_settings['data_parameter_type']) ? $sms_settings['data_parameter_type'] : 'form-data';
 
                 if($parameter_type == 'json'){

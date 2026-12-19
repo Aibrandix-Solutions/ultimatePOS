@@ -514,6 +514,9 @@
 
 							<input type="hidden" name="tax_calculation_amount" id="tax_calculation_amount" 
 							value="@if(empty($edit)) {{@num_format($business_details->tax_calculation_amount)}} @else {{@num_format($transaction->tax?->amount)}} @endif" data-default="{{$business_details->tax_calculation_amount}}">
+
+							<input type="hidden" name="tax_calculation_type" id="tax_calculation_type"
+							value="@if(empty($edit)) percentage @else {{$transaction->tax->calculation_type ?? 'percentage'}} @endif" data-default="percentage">
 			            </div>
 			        </div>
 			    </div>
@@ -910,10 +913,14 @@
 
 
 @include('sale_pos.partials.configure_search_modal')
+@include('sale_pos.partials.batch_select_modal')
 
 @stop
 
 @section('javascript')
+	<script type="text/javascript">
+        window.__enable_batch_pricing = {{ session('business.enable_batch_pricing') ? 'true' : 'false' }};
+    </script>
 	<script src="{{ asset('js/pos.js?v=' . $asset_v) }}"></script>
 	<script src="{{ asset('js/product.js?v=' . $asset_v) }}"></script>
 	<script src="{{ asset('js/opening_stock.js?v=' . $asset_v) }}"></script>
