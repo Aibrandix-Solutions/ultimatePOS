@@ -5,29 +5,31 @@ on:
     branches: [ super ]
   workflow_dispatch:
 
+env:
+  REMOTE_APP: domains/forestgreen-meerkat-965140.hostingersite.com/public_html/laravel
+  REMOTE_PUBLIC: domains/forestgreen-meerkat-965140.hostingersite.com/public_html
+
 jobs:
   build-and-deploy:
     runs-on: ubuntu-latest
     timeout-minutes: 35
+    outputs:
+      built: ${{ steps.artifacts.outcome }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # --- Validate secrets & connectivity (preflight) ---
       - name: Validate SSH private key format
         run: |
           set -e
           printf '%s' "${{ secrets.POS_SSH_KEY }}" | tr -d '\r' > /tmp/pos_ssh_key
-          # OpenSSH keys must end with a newline; strip extras first.
           if [ -s /tmp/pos_ssh_key ] && [ "$(tail -c1 /tmp/pos_ssh_key | wc -l)" -eq 0 ]; then
             echo >> /tmp/pos_ssh_key
           fi
           chmod 600 /tmp/pos_ssh_key
           echo "Fingerprint (ED25519 expected):"
           ssh-keygen -lf /tmp/pos_ssh_key
-
-      # Hostinger nologin closes raw ssh/sftp sessions. Uploads use Paramiko SFTP.
 
       - name: Setup PHP (composer on runner)
         uses: shivammathur/setup-php@v2
@@ -42,7 +44,6 @@ jobs:
           composer install --no-dev --prefer-dist --optimize-autoloader --no-interaction --no-progress --ignore-platform-req=php --no-scripts
           php artisan package:discover --ansi || true
 
-      # --- Build assets (NPM) ---
       - name: Install Node.js
         if: ${{ hashFiles('package.json') != '' }}
         uses: actions/setup-node@v4
@@ -55,7 +56,6 @@ jobs:
           npm ci
           npm run build
 
-      # --- Build deploy artifacts (no vendor) ---
       - name: Prepare deploy artifacts
         shell: bash
         run: |
@@ -89,10 +89,8 @@ jobs:
           if [ -d public/build ]; then rsync -a public/build/ deploy_public/build/; fi
           if [ -d public/build ]; then rsync -a public/build/ deploy_app/public/build/; fi
 
-          # ✅ Ensure .htaccess is included explicitly
           if [ -f public/.htaccess ]; then cp public/.htaccess deploy_public/.htaccess; fi
 
-          # Write split-docroot index.php that points to /laravel
           cat > deploy_public/index.php <<'PHP'
           <?php
 
@@ -101,12 +99,10 @@ jobs:
 
           define('LARAVEL_START', microtime(true));
 
-          // maintenance file relative to public docroot
           if (file_exists($maintenance = __DIR__ . '/laravel/storage/framework/maintenance.php')) {
               require $maintenance;
           }
 
-          // Point to the 'laravel' directory (relative to public_html/)
           define('LARAVEL_BASE', __DIR__ . '/laravel');
 
           require LARAVEL_BASE . '/vendor/autoload.php';
@@ -122,68 +118,55 @@ jobs:
           $kernel->terminate($request, $response);
           PHP
 
-      # wlixcc/SFTP-Deploy-Action passes the private key as a Docker argv and Hostinger
-      # closes the session when that key contains a trailing newline. Paramiko SFTP uses
-      # the key file and the SFTP subsystem (works with nologin).
-      - name: Check POS_SSH secret shape
-        env:
-          SSH_HOST: ${{ secrets.POS_SSH_HOST }}
-          SSH_PORT: ${{ secrets.POS_SSH_PORT }}
-        run: |
-          if [ -z "$SSH_HOST" ]; then
-            echo "::error::POS_SSH_HOST is empty"
-            exit 1
-          fi
-          case "$SSH_HOST" in
-            http*|https*|*hostingersite.com*)
-              echo "::error::POS_SSH_HOST must be the SSH IP from hPanel → Advanced → SSH Access, not the website URL (*.hostingersite.com)."
-              exit 1
-              ;;
-          esac
-          if [ -z "$SSH_PORT" ]; then
-            echo "::warning::POS_SSH_PORT is empty; upload will use 65002"
-          elif [ "$SSH_PORT" = "22" ]; then
-            echo "::warning::POS_SSH_PORT is 22. Hostinger shared SSH is usually 65002."
-          fi
+      - name: Store deploy artifacts
+        id: artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: pos-deploy
+          path: |
+            deploy_app
+            deploy_public
+          retention-days: 1
+          if-no-files-found: error
 
-      - name: Install Paramiko
-        run: python3 -m pip install -q paramiko
+      - name: Install lftp
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq lftp
 
-      - name: Upload app via SFTP (to /laravel)
+      - name: Upload app via SFTP (Hostinger public_html/laravel)
         env:
           SSH_HOST: ${{ secrets.POS_SSH_HOST }}
           SSH_PORT: ${{ secrets.POS_SSH_PORT }}
           SSH_USER: ${{ secrets.POS_SSH_USER }}
           LOCAL_DIR: deploy_app
-          REMOTE_DIR: domains/forestgreen-meerkat-965140.hostingersite.com/public_html/laravel
-        run: python3 .github/scripts/sftp_upload.py
+          REMOTE_DIR: ${{ env.REMOTE_APP }}
+        run: bash .github/scripts/hostinger_sftp_upload.sh
 
-      - name: Upload public via SFTP (to /)
+      - name: Upload public via SFTP (Hostinger public_html)
         env:
           SSH_HOST: ${{ secrets.POS_SSH_HOST }}
           SSH_PORT: ${{ secrets.POS_SSH_PORT }}
           SSH_USER: ${{ secrets.POS_SSH_USER }}
           LOCAL_DIR: deploy_public
-          REMOTE_DIR: domains/forestgreen-meerkat-965140.hostingersite.com/public_html
-        run: python3 .github/scripts/sftp_upload.py
+          REMOTE_DIR: ${{ env.REMOTE_PUBLIC }}
+        run: bash .github/scripts/hostinger_sftp_upload.sh
 
-      # Remote artisan needs Hostinger SSH Access. If off: hPanel → Advanced → SSH Access → Enable.
       - name: SSH - artisan caches, migrate, storage link
         id: artisan_ssh
         continue-on-error: true
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.POS_SSH_HOST }}
-          port: ${{ secrets.POS_SSH_PORT }}
+          port: ${{ secrets.POS_SSH_PORT || '65002' }}
           username: ${{ secrets.POS_SSH_USER }}
           key: ${{ secrets.POS_SSH_KEY }}
+          command_timeout: 20m
           script: |
             set -e
             cd ~/domains/forestgreen-meerkat-965140.hostingersite.com/public_html/laravel
 
             if [ ! -f .env ]; then
-              echo "❌ Missing .env at $(pwd)/.env"
-              echo "Create it with separate DB credentials and correct APP_URL=https://forestgreen-meerkat-965140.hostingersite.com"
+              echo "Missing .env at $(pwd)/.env"
+              echo "Create it with separate DB credentials and APP_URL=https://forestgreen-meerkat-965140.hostingersite.com"
               exit 1
             fi
 
@@ -205,4 +188,51 @@ jobs:
       - name: Warn if SSH artisan could not run
         if: steps.artisan_ssh.outcome != 'success'
         run: |
-          echo "::warning::Hostinger SSH Access is disabled or the session was closed (nologin / connection closed). Files were uploaded via SFTP and vendor was built on the runner. Enable SSH Access in hPanel → Advanced → SSH Access so migrate/cache/storage:link can run."
+          echo "::warning::SSH artisan did not run (nologin or Hostinger blocked the shell). Files were uploaded via SFTP. Run migrate/storage:link in hPanel Terminal if needed."
+
+  # New GitHub runner IP — Hostinger WAF often blocks the first Actions IP on :65002.
+  retry-sftp:
+    name: Retry SFTP (new runner IP)
+    needs: build-and-deploy
+    if: failure() && needs.build-and-deploy.outputs.built == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Restore deploy artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: pos-deploy
+
+      - name: Validate SSH private key format
+        run: |
+          set -e
+          printf '%s' "${{ secrets.POS_SSH_KEY }}" | tr -d '\r' > /tmp/pos_ssh_key
+          if [ -s /tmp/pos_ssh_key ] && [ "$(tail -c1 /tmp/pos_ssh_key | wc -l)" -eq 0 ]; then
+            echo >> /tmp/pos_ssh_key
+          fi
+          chmod 600 /tmp/pos_ssh_key
+          ssh-keygen -lf /tmp/pos_ssh_key
+
+      - name: Install lftp
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq lftp
+
+      - name: Upload app via SFTP (Hostinger public_html/laravel)
+        env:
+          SSH_HOST: ${{ secrets.POS_SSH_HOST }}
+          SSH_PORT: ${{ secrets.POS_SSH_PORT }}
+          SSH_USER: ${{ secrets.POS_SSH_USER }}
+          LOCAL_DIR: deploy_app
+          REMOTE_DIR: ${{ env.REMOTE_APP }}
+        run: bash .github/scripts/hostinger_sftp_upload.sh
+
+      - name: Upload public via SFTP (Hostinger public_html)
+        env:
+          SSH_HOST: ${{ secrets.POS_SSH_HOST }}
+          SSH_PORT: ${{ secrets.POS_SSH_PORT }}
+          SSH_USER: ${{ secrets.POS_SSH_USER }}
+          LOCAL_DIR: deploy_public
+          REMOTE_DIR: ${{ env.REMOTE_PUBLIC }}
+        run: bash .github/scripts/hostinger_sftp_upload.sh
