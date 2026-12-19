@@ -218,12 +218,12 @@
                 function(start, end) {
                     $('#sell_list_filter_date_range').val(start.format(moment_date_format) + ' ~ ' + end.format(
                         moment_date_format));
-                    sell_table.ajax.reload();
+                    __dt_reload(sell_table);
                 }
             );
             $('#sell_list_filter_date_range').on('cancel.daterangepicker', function(ev, picker) {
                 $('#sell_list_filter_date_range').val('');
-                sell_table.ajax.reload();
+                __dt_reload(sell_table);
             });
 
             sell_table = $('#sell_table').DataTable({
@@ -235,6 +235,20 @@
                 ],
                 "ajax": {
                     "url": "/sells",
+                    "error": function(xhr, error, thrown) {
+                        if (__dt_is_aborted(xhr, error)) {
+                            return;
+                        }
+                        var $table = $('#sell_table');
+                        if (!$table.data('dt-retried') && xhr && xhr.status >= 500) {
+                            $table.data('dt-retried', 1);
+                            setTimeout(function() {
+                                __dt_reload(sell_table);
+                            }, 700);
+                            return;
+                        }
+                        $table.data('dt-retried', 0);
+                    },
                     "data": function(d) {
                         if ($('#sell_list_filter_date_range').val()) {
                             var start = $('#sell_list_filter_date_range').data('daterangepicker')
@@ -415,6 +429,7 @@
                     },
                 ],
                 "fnDrawCallback": function(oSettings) {
+                    $('#sell_table').data('dt-retried', 0);
                     __currency_convert_recursively($('#sell_table'));
                 },
                 "footerCallback": function(row, data, start, end, display) {
@@ -422,6 +437,13 @@
                     var footer_total_paid = 0;
                     var footer_total_remaining = 0;
                     var footer_total_sell_return_due = 0;
+                    if (!data || !data.length) {
+                        $('.footer_total_sell_return_due').html(__currency_trans_from_en(0));
+                        $('.footer_total_remaining').html(__currency_trans_from_en(0));
+                        $('.footer_total_paid').html(__currency_trans_from_en(0));
+                        $('.footer_sale_total').html(__currency_trans_from_en(0));
+                        return;
+                    }
                     for (var r in data) {
                         footer_sale_total += $(data[r].final_total).data('orig-value') ? parseFloat($(
                             data[r].final_total).data('orig-value')) : 0;
@@ -452,11 +474,11 @@
             $(document).on('change',
                 '#sell_list_filter_location_id, #sell_list_filter_customer_id, #sell_list_filter_payment_status, #created_by, #sales_cmsn_agnt, #service_staffs, #shipping_status, #sell_list_filter_source, #payment_method',
                 function() {
-                    sell_table.ajax.reload();
+                    __dt_reload(sell_table);
                 });
 
             $('#only_subscriptions').on('ifChanged', function(event) {
-                sell_table.ajax.reload();
+                __dt_reload(sell_table);
             });
         });
     </script>

@@ -228,8 +228,9 @@ class SellController extends Controller
             if (!empty(request()->start_date) && !empty(request()->end_date)) {
                 $start = request()->start_date;
                 $end = request()->end_date;
-                $sells->whereDate('transactions.transaction_date', '>=', $start)
-                    ->whereDate('transactions.transaction_date', '<=', $end);
+                // whereBetween keeps the transaction_date index usable (whereDate wraps DATE()).
+                $sells->where('transactions.transaction_date', '>=', $start . ' 00:00:00')
+                    ->where('transactions.transaction_date', '<=', $end . ' 23:59:59');
             }
 
             //Check is_direct sell
@@ -736,8 +737,19 @@ class SellController extends Controller
 
             $rawColumns = ['final_total', 'action', 'total_paid', 'total_remaining', 'payment_status', 'invoice_no', 'discount_amount', 'tax_amount', 'total_before_tax', 'shipping_status', 'types_of_service_name', 'payment_methods', 'return_due', 'conatct_name', 'status', 'zatca_status', 'due_date'];
 
-            return $datatable->rawColumns($rawColumns)
-                ->make(true);
+            try {
+                return $datatable->rawColumns($rawColumns)
+                    ->make(true);
+            } catch (\Throwable $e) {
+                \Log::error('sell_table ajax failed: ' . $e->getMessage(), ['exception' => $e]);
+
+                return response()->json([
+                    'draw' => (int) request()->input('draw', 0),
+                    'recordsTotal' => 0,
+                    'recordsFiltered' => 0,
+                    'data' => [],
+                ], 500);
+            }
         }
 
         $business_locations = BusinessLocation::forDropdown($business_id, false);

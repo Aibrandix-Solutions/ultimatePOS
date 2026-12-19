@@ -976,6 +976,22 @@ function __round(number, multiple = 0) {
     return output;
 }
 
+// Ignore DataTables "Ajax error" when a previous /sells request was aborted
+// (refresh, filter change). Status 0 / abort is not a real server failure.
+function __dt_is_aborted(xhr, error) {
+    return !xhr || error === 'abort' || xhr.statusText === 'abort' || xhr.status === 0;
+}
+
+function __dt_reload(dt, resetPaging) {
+    if (!dt || typeof dt.ajax === 'undefined') {
+        return;
+    }
+    clearTimeout(dt.__reload_timer);
+    dt.__reload_timer = setTimeout(function () {
+        dt.ajax.reload(null, !!resetPaging);
+    }, 250);
+}
+
 //This method removes unwanted get parameter from the data.
 function __datatable_ajax_callback(data) {
     for (var i = 0, len = data.columns.length; i < len; i++) {
